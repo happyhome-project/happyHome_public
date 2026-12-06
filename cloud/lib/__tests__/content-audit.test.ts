@@ -52,14 +52,20 @@ import {
   approvePostAudit,
   buildCiHttpString,
   buildTencentCiAuditRequestBody,
+  CI_VIDEO_TIMER_NAME,
   computeContentRevisionDigest,
   extractAuditTargets,
   handleAuditCallback,
   isPostVisibleToMembers,
   parseTencentCiAuditResponse,
+  parseTencentCiVideoJob,
   recoverMemberAudioCleanupJobs,
   rejectPostAudit,
+  runTencentCiVideoTimer,
+  withCiRuntimeContext,
 } from '../content-audit'
+import https from 'node:https'
+import { EventEmitter } from 'node:events'
 import * as db from '../db'
 import * as postSearch from '../post-search'
 import * as postRag from '../post-rag'
@@ -207,6 +213,23 @@ test('buildCiHttpString follows Tencent CI XML signature newline format', () => 
   )
 })
 
+test.each([['pass', 'pending'], ['review', 'pending'], ['rejected', 'review']] as const)(
+  'the automatic audit transaction cannot overwrite %s with a stale %s for the same content revision',
+  async (currentStatus, staleStatus) => {
+    const content = { title: 'covered video' }
+    const digest = computeContentRevisionDigest(content as any)
+    const snapshot: any = {
+      _id: 'video-post', communityId: 'community-1', status: 'active', area: 'archive', content,
+      contentRevision: 'video-revision-1', contentRevisionDigest: digest, auditStatus: 'pending',
+    }
+    ;(db.transactionGetByIdOrNull as jest.Mock).mockResolvedValueOnce({ ...snapshot, auditStatus: currentStatus })
+    await expect(applyAuditSummary(snapshot._id, 'content', staleStatus, 'older result', snapshot, snapshot.contentRevision, digest))
+      .resolves.toMatchObject({ applied: false, stale: true })
+    expect(db.updateById).not.toHaveBeenCalled()
+    expect(archiveTopicIndex.reconcileArchivePostTopicsInTransaction).not.toHaveBeenCalled()
+  },
+)
+
 test('buildTencentCiAuditRequestBody lets image audits use the default policy', () => {
   const body = buildTencentCiAuditRequestBody('image', '<Url>https://example.com/a.webp</Url>')
 
@@ -223,6 +246,122 @@ test('buildTencentCiAuditRequestBody enables large-image handling for image URLs
   expect(body).toContain(
     '<Input><Url>https://example.com/large.jpg</Url><LargeImageDetect>1</LargeImageDetect></Input>',
   )
+})
+
+test('video audits use the supported bounded snapshot configuration', () => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, TENCENT_CI_VIDEO_BIZ_TYPE: 'test&policy', TENCENT_CI_VIDEO_DETECT_SOUND: '0' })
+  try {
+    const body = buildTencentCiAuditRequestBody('video', '<Url>https://example.com/video.mp4</Url>')
+    expect(body).toContain('<Snapshot><Mode>Average</Mode><Count>60</Count></Snapshot>')
+    expect(body).toContain('<BizType>test&amp;policy</BizType>')
+    expect(body).toContain('<DetectContent>0</DetectContent>')
+    expect(body).not.toContain('DetectType')
+  } finally {
+    env.restore()
+  }
+})
+
+test('video job decisions come only from the expected job and its top-level terminal result', async () => {
+  const jobId = 'v123456789'
+  const job = (fields: string) => `<Response><JobsDetail><JobId>${jobId}</JobId>${fields}</JobsDetail></Response>`
+  await expect(parseTencentCiVideoJob(job('<State>Auditing</State><Result>0</Result>'), jobId))
+    .resolves.toMatchObject({ jobId, status: 'pending' })
+  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), jobId))
+    .resolves.toMatchObject({ jobId, status: 'pass' })
+  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>1</Result><Snapshot><Result>0</Result></Snapshot>'), jobId))
+    .resolves.toMatchObject({ jobId, status: 'rejected' })
+  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>2</Result>'), jobId))
+    .resolves.toMatchObject({ jobId, status: 'review' })
+  await expect(parseTencentCiVideoJob(job('<State>Failed</State>'), jobId))
+    .resolves.toMatchObject({ jobId, status: 'review' })
+  await expect(parseTencentCiVideoJob(job('<State>Success</State><Snapshot><Result>0</Result></Snapshot>'), jobId))
+    .rejects.toThrow('valid video decision')
+  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), 'v987654321'))
+    .rejects.toThrow('expected video job')
+})
+
+test('member video cannot incur a provider charge before the reconciliation task is reserved', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env, TENCENT_CI_BUCKET: 'fixture-12345', TENCENT_CI_REGION: 'ap-shanghai', TENCENT_CI_VIDEO_ENABLED: '1',
+  })
+  const send = jest.spyOn(https, 'request').mockImplementation(() => { throw new Error('Provider request must not run') })
+  ;(db.create as jest.Mock).mockRejectedValue(new Error('database unavailable'))
+  try {
+    await expect(withCiRuntimeContext({
+      TENCENTCLOUD_SECRETID: 'test-id', TENCENTCLOUD_SECRETKEY: 'test-key', TENCENTCLOUD_SESSIONTOKEN: 'test-token',
+    }, () => auditPostContent({
+      postId: 'video-post', communityId: 'test-community', sectionId: 'video-section',
+      authorId: 'test-user', source: 'user', contentRevision: 'new-video-revision',
+      section: { widgets: [{ widgetId: 'videos', type: 'video_group', label: 'video' }] } as any,
+      content: { videos: [{ source: 'cos', fileID: 'cloud://fixture/video.mp4' }] } as any,
+    }))).rejects.toThrow('database unavailable')
+    expect(db.create).toHaveBeenCalledWith('content_audit_tasks', expect.objectContaining({
+      provider: 'tencent_ci', status: 'pending', videoAuditCheckAt: expect.any(String),
+    }))
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    send.mockRestore()
+    env.restore()
+  }
+})
+
+test('timer rejects a spoofed trigger and only polls the recorded job with runtime credentials', async () => {
+  const token = 'video-test-token'.repeat(3)
+  const jobId = 'v123456789'
+  const content = { title: 'video under audit' }
+  const digest = computeContentRevisionDigest(content as any)
+  const post = {
+    _id: 'video-post', status: 'active', content, contentRevision: 'current-video-revision',
+    contentRevisionDigest: digest, auditStatus: 'pending', auditReason: 'media audit is pending',
+  }
+  const task = {
+    _id: 'video-task', postId: post._id, provider: 'tencent_ci', targetType: 'video', targetIndex: 0,
+    contentSlot: 'content', contentRevision: post.contentRevision, contentDigest: digest, expectedTargetCount: 1,
+    status: 'pending', jobId, videoAuditCheckAt: '2026-01-01T00:00:00.000Z', createdAt: new Date().toISOString(),
+  }
+  const environment = jest.replaceProperty(process, 'env', {
+    ...process.env, TENCENT_CI_BUCKET: 'video-fixture-12345', TENCENT_CI_REGION: 'ap-shanghai',
+    TENCENT_CI_VIDEO_ENABLED: '1', TENCENT_CI_VIDEO_TIMER_TOKEN: token,
+  })
+  const send = jest.spyOn(https, 'request').mockImplementation((options: any, onResponse: any) => {
+    expect(options.method).toBe('GET')
+    expect(options.path).toBe('/video/auditing/' + jobId)
+    expect(options.headers['x-cos-security-token']).toBe('test-session')
+    expect(options.headers.Authorization).toContain('q-ak=test-runtime-id')
+    const req = new EventEmitter()
+    Object.assign(req, {
+      end() {
+        const response = Object.assign(new EventEmitter(), { statusCode: 200 })
+        onResponse(response)
+        response.emit('data', Buffer.from(`<Response><JobsDetail><JobId>${jobId}</JobId><State>Success</State><Result>0</Result></JobsDetail></Response>`))
+        response.emit('end')
+        req.emit('close')
+      },
+    })
+    return req as any
+  })
+  ;(db.queryBefore as jest.Mock).mockResolvedValue([task])
+  ;(db.transactionGetByIdOrNull as jest.Mock).mockImplementation(async (_transaction, collection) => collection === 'posts' ? post : task)
+  ;(db.getById as jest.Mock).mockResolvedValue(post)
+  ;(db.getByIdOrNull as jest.Mock).mockResolvedValue(post)
+  ;(db.query as jest.Mock).mockResolvedValue([task])
+  ;(db.updateById as jest.Mock).mockImplementation(async (_collection, id, data) => Object.assign(id === post._id ? post : task, data))
+  const event = { Type: 'Timer', TriggerName: CI_VIDEO_TIMER_NAME, Message: token }
+  try {
+    await expect(runTencentCiVideoTimer({ ...event, Message: 'forged' })).rejects.toThrow('Unauthorized')
+    expect(db.queryBefore).not.toHaveBeenCalled()
+    const result = await withCiRuntimeContext({
+      TENCENTCLOUD_SECRETID: 'test-runtime-id', TENCENTCLOUD_SECRETKEY: 'test-runtime-key', TENCENTCLOUD_SESSIONTOKEN: 'test-session',
+    }, () => runTencentCiVideoTimer(event))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ reconciled: 1, pending: 0, skipped: 0, retry: 0 })
+    expect(task.status).toBe('pass')
+    expect(post.auditStatus).toBe('pass')
+    expect(db.updateById).toHaveBeenLastCalledWith('content_audit_tasks', task._id, { videoAuditCheckAt: { __remove: true } })
+  } finally {
+    send.mockRestore()
+    environment.restore()
+  }
 })
 
 test('parseTencentCiAuditResponse keeps Tencent job errors visible', () => {

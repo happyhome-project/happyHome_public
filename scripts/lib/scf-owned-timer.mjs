@@ -27,8 +27,8 @@ export function isScfTriggerEnabled(trigger) {
     || trigger?.EnableStatus === 1 || trigger?.Enable === 1
 }
 
-function isDesiredTrigger(trigger, cron, customArgument) {
-  return trigger.TriggerName === 'post-rag-worker-every-minute'
+function isDesiredTrigger(trigger, triggerName, cron, customArgument) {
+  return trigger.TriggerName === triggerName
     && triggerCronMatches(trigger.TriggerDesc, cron)
     && trigger.CustomArgument === customArgument
     && isScfTriggerEnabled(trigger)
@@ -39,6 +39,8 @@ export async function reconcileOwnedScfTimer(request, {
   namespace,
   cron,
   customArgument,
+  triggerName = 'post-rag-worker-every-minute',
+  ownedTriggerNames = OWNED,
   wait = delay,
 }) {
   const list = async () => {
@@ -47,10 +49,10 @@ export async function reconcileOwnedScfTimer(request, {
   }
 
   const before = await list()
-  const desired = before.filter(trigger => isDesiredTrigger(trigger, cron, customArgument))
-  const owned = before.filter(trigger => OWNED.has(trigger.TriggerName))
+  const desired = before.filter(trigger => isDesiredTrigger(trigger, triggerName, cron, customArgument))
+  const owned = before.filter(trigger => ownedTriggerNames.has(trigger.TriggerName))
   const keep = desired.length === 1
-    && owned.filter(trigger => trigger.TriggerName === 'post-rag-worker-every-minute').length === 1
+    && owned.filter(trigger => trigger.TriggerName === triggerName).length === 1
 
   for (const trigger of owned) {
     if (keep && trigger === desired[0]) continue
@@ -66,7 +68,7 @@ export async function reconcileOwnedScfTimer(request, {
     await request('CreateTrigger', {
       FunctionName: functionName,
       Namespace: namespace,
-      TriggerName: 'post-rag-worker-every-minute',
+      TriggerName: triggerName,
       Type: 'timer',
       TriggerDesc: cron,
       CustomArgument: customArgument,
@@ -76,13 +78,13 @@ export async function reconcileOwnedScfTimer(request, {
 
   for (let attempt = 1; attempt <= READBACK_ATTEMPTS; attempt += 1) {
     const after = await list()
-    const matches = after.filter(trigger => isDesiredTrigger(trigger, cron, customArgument))
-    const hasStaleOwnedTrigger = after.some(trigger => OWNED.has(trigger.TriggerName)
-      && trigger.TriggerName !== 'post-rag-worker-every-minute')
+    const matches = after.filter(trigger => isDesiredTrigger(trigger, triggerName, cron, customArgument))
+    const hasStaleOwnedTrigger = after.some(trigger => ownedTriggerNames.has(trigger.TriggerName)
+      && trigger.TriggerName !== triggerName)
     if (matches.length === 1 && !hasStaleOwnedTrigger) {
       return {
         changed: !keep,
-        triggerName: 'post-rag-worker-every-minute',
+        triggerName,
         cron,
         customArgumentHash: await sha256(customArgument),
       }

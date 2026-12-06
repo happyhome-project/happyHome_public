@@ -407,6 +407,15 @@ const INDEXES = [
   },
   {
     coll: 'content_audit_tasks',
+    name: 'idx_provider_targetType_videoAuditCheckAt',
+    keys: [
+      { Name: 'provider', Direction: '1' },
+      { Name: 'targetType', Direction: '1' },
+      { Name: 'videoAuditCheckAt', Direction: '1' },
+    ],
+  },
+  {
+    coll: 'content_audit_tasks',
     name: 'idx_recordType_updatedAt',
     keys: [
       { Name: 'recordType', Direction: '1' },

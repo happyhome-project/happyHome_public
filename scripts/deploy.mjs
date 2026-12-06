@@ -74,6 +74,8 @@ import {
   cloudBaseDeployArgs,
   ensureWechatAuditHttpAccess,
 } from './lib/cloudbase-http-function.mjs'
+import { configureTencentVideoAudit } from './lib/tencent-video-audit-config.mjs'
+import { configureWechatAuditCallback, readWechatAuditCallbackEnv, verifyWechatAuditCallback } from './lib/wechat-audit-callback-config.mjs'
 import { abortableDelay, runAbortableShellCapture } from './lib/abortable-process.mjs'
 import { createProductionReleaseStore } from './lib/cloudbase-release-store.mjs'
 import { resolveCloudAttestationTimeoutMs } from './lib/release-attestation-timeout.mjs'
@@ -1544,6 +1546,17 @@ async function runFormalRelease(options = {}) {
     throw new Error('formal release plan is missing or does not match the pinned release identity')
   }
   releaseContext.cloudFunctions = formalPlan.targets.cloud.functions || []
+  const mediaAuditConfiguration = new Set(String(process.env.HH_RELEASE_CONFIGURE_MEDIA_AUDIT || '').split(',').filter(Boolean))
+  if ([...mediaAuditConfiguration].some((provider) => !['tencent-video', 'wechat'].includes(provider))) {
+    throw new Error('HH_RELEASE_CONFIGURE_MEDIA_AUDIT accepts tencent-video and/or wechat')
+  }
+  for (const [provider, name] of [['tencent-video', 'post'], ['wechat', WECHAT_AUDIT_CALLBACK]]) {
+    if (mediaAuditConfiguration.has(provider) && !releaseContext.cloudFunctions.includes(name)) {
+      throw new Error(`Media audit configuration requires ${name} in the formal release plan`)
+    }
+  }
+  const wxAuditConfig = !prepareOnly && mediaAuditConfiguration.has('wechat')
+    ? readWechatAuditCallbackEnv({ expectedAppId: APPID }) : null
   const releaseLedger = await createReleaseRunLedger({
     root: ROOT,
     runId: releaseRunId,
@@ -1828,7 +1841,7 @@ async function runFormalRelease(options = {}) {
             await releaseLedger.skipStage('cloud-smoke', { reason: 'release plan contains only post-release RAG workers' })
             return null
           }
-          return await runLedgerStage(releaseLedger, 'cloud-smoke', {
+          const smoke = await runLedgerStage(releaseLedger, 'cloud-smoke', {
             command: `DAG V2 actual cloud smoke (concurrency=${getCloudSmokeConcurrency()})`,
           }, async () => {
             await revalidateFormalMutation('cloud-smoke')
@@ -1841,6 +1854,30 @@ async function runFormalRelease(options = {}) {
             await releaseGuard.recordStage('cloud-smoke', { evidence })
             return { evidence, result: cloudSmokeSummary }
           })
+          if (mediaAuditConfiguration.size) {
+            await runLedgerStage(releaseLedger, 'media-audit-configuration', {
+              command: 'configure and verify authorized media audit infrastructure',
+            }, async () => {
+              const result = {}
+              if (wxAuditConfig) {
+                const options = { envId: releaseContext.envId, source: wxAuditConfig, expectedAppId: APPID }
+                result.wechat = await configureWechatAuditCallback({
+                  ...options,
+                  beforeUpdate: async () => await revalidateFormalMutation('wechat-audit-callback:configure'),
+                })
+                result.wechat.http = await verifyWechatAuditCallback(options)
+              }
+              if (mediaAuditConfiguration.has('tencent-video')) {
+                result.tencentVideo = await configureTencentVideoAudit({
+                  envId: releaseContext.envId,
+                  beforeUpdate: async (action) => await revalidateFormalMutation(`tencent-video-audit:${action}`),
+                })
+              }
+              await releaseGuard.recordStage('media-audit-configuration', { evidence: result })
+              return { result }
+            })
+          }
+          return smoke
         },
         publishAdmin: async () => {
           cloudOrchestration = {
