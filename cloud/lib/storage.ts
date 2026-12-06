@@ -1,11 +1,12 @@
 // cloud/lib/storage.ts
 import cloud from 'wx-server-sdk'
 import tcb from '@cloudbase/node-sdk'
+import { request } from 'node:https'
 import { createReadStream } from 'fs'
 import { mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { inspectRemoteObjectWithFetch, type RemoteObjectMetadata } from './member-video-upload'
+import { inspectRemoteObjectWithFetch, type MetadataFetch, type RemoteObjectMetadata } from './member-video-upload'
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const tcbApp = tcb.init({ env: tcb.SYMBOL_CURRENT_ENV })
@@ -66,8 +67,43 @@ export function getTempUrl(fileID: string): Promise<string> {
     .then((res: { fileList: Array<{ tempFileURL: string }> }) => res.fileList[0].tempFileURL)
 }
 
+const requestObjectHeaders: MetadataFetch = (url, { method, headers, signal }) => {
+  return new Promise((resolve, reject) => {
+    const timeoutMessage = '读取上传文件元数据超时'
+    if (signal.aborted) {
+      reject(new Error(timeoutMessage))
+      return
+    }
+
+    const req = request(url, { method, headers }, response => {
+      const status = response.statusCode ?? 0
+      resolve({
+        status,
+        ok: status >= 200 && status < 300,
+        headers: {
+          get(name) {
+            const value = response.headers[name.toLowerCase()]
+            return Array.isArray(value) ? value.join(', ') : value ?? null
+          },
+        },
+      })
+      // Stop at the headers even if the endpoint ignores the requested byte range.
+      response.destroy()
+    })
+    // Node 16.13 can stop tracking the signal after sending the request.
+    const abort = () => {
+      req.destroy()
+      reject(new Error(timeoutMessage))
+    }
+    req.once('error', reject)
+    req.once('close', () => signal.removeEventListener('abort', abort))
+    signal.addEventListener('abort', abort, { once: true })
+    req.end()
+  })
+}
+
 export function inspectRemoteObject(url: string): Promise<RemoteObjectMetadata> {
-  return inspectRemoteObjectWithFetch(url, globalThis.fetch as any)
+  return inspectRemoteObjectWithFetch(url, requestObjectHeaders)
 }
 
 export interface UploadMetadata {

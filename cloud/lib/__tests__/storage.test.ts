@@ -4,6 +4,11 @@ const mockGetTempFileURL = jest.fn()
 const mockGetUploadMetadata = jest.fn()
 const mockTcbDownloadFile = jest.fn()
 const mockTcbUploadFile = jest.fn()
+const mockHttpsRequest = jest.fn()
+
+jest.mock('node:https', () => ({
+  request: (...args: unknown[]) => mockHttpsRequest(...args),
+}))
 
 jest.mock('wx-server-sdk', () => ({
   init: jest.fn(),
@@ -25,7 +30,9 @@ jest.mock('@cloudbase/node-sdk', () => ({
   },
 }))
 
-import { uploadFile, deleteFile, getTempUrl, materializeFile, requestUploadMetadata } from '../storage'
+import { uploadFile, deleteFile, getTempUrl, inspectRemoteObject, materializeFile, requestUploadMetadata } from '../storage'
+import { deriveMemberVideoScope, finalizeMemberArchiveVideoContent } from '../member-video-upload'
+import { finalizeMemberArchiveAudioContent } from '../member-audio-upload'
 
 beforeEach(() => jest.clearAllMocks())
 
@@ -122,6 +129,111 @@ describe('getTempUrl', () => {
 
     expect(mockGetTempFileURL).toHaveBeenCalledWith({ fileList: ['cloud://env/file.png'] })
     expect(url).toBe('https://tmp.wx.com/file.png')
+  })
+})
+
+describe('archive media metadata without global fetch', () => {
+  const openid = 'test-member'
+  const communityId = 'test-community'
+  const scope = deriveMemberVideoScope(openid, communityId)
+  const host = 'https://fixture.cos.ap-shanghai.myqcloud.com'
+  const responseDestroyed = jest.fn()
+  let fetchDescriptor: PropertyDescriptor | undefined
+
+  const deps = {
+    requestUploadMetadata,
+    getTempUrl,
+    inspectRemoteObject,
+    materializeFile: async (_source: string, target: string) => 'cloud://env/' + target,
+    now: () => 1234,
+    randomId: () => 'fixture',
+  }
+
+  function reply(statusCode: number, headers: Record<string, string> = {}) {
+    mockHttpsRequest.mockImplementationOnce((_url, _options, respond) => ({
+      once: jest.fn(),
+      end: () => respond({ statusCode, headers, destroy: responseDestroyed }),
+    }))
+  }
+
+  beforeEach(() => {
+    fetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
+    Reflect.deleteProperty(globalThis, 'fetch')
+    expect(globalThis.fetch).toBeUndefined()
+    mockGetUploadMetadata.mockImplementation(async ({ cloudPath }) => ({
+      data: { fileId: 'cloud://env/' + cloudPath },
+    }))
+    mockGetTempFileURL.mockImplementation(async ({ fileList: [fileID] }) => ({
+      fileList: [{ tempFileURL: host + '/' + fileID.slice('cloud://env/'.length) + '?signature=fixture' }],
+    }))
+  })
+
+  afterEach(() => {
+    if (fetchDescriptor) Object.defineProperty(globalThis, 'fetch', fetchDescriptor)
+    mockHttpsRequest.mockReset()
+  })
+
+  test('validates the video and cover before and after copying them to finalized paths', async () => {
+    const video = `posts/member-videos/${scope}/clip.mp4`
+    const cover = `posts/member-video-covers/${scope}/cover.jpg`
+    const finalizedVideo = `posts/member-videos-finalized/${scope}/1234_fixture.mp4`
+    const finalizedCover = `posts/member-video-covers-finalized/${scope}/1234_fixture.jpg`
+    const videoHeaders = { 'content-type': 'video/mp4', 'content-length': '444' }
+    const coverHeaders = { 'content-type': 'image/jpeg', 'content-length': '123' }
+    reply(200, videoHeaders)
+    reply(200, videoHeaders)
+    reply(200, coverHeaders)
+    reply(200, coverHeaders)
+
+    const content = await finalizeMemberArchiveVideoContent({
+      videos: [{ source: 'cos', fileID: 'cloud://env/' + video, cover: 'cloud://env/' + cover }],
+    }, openid, communityId, deps)
+
+    expect(content.videos).toEqual([{
+      source: 'cos', fileID: 'cloud://env/' + finalizedVideo, cover: 'cloud://env/' + finalizedCover,
+    }])
+    expect(mockHttpsRequest.mock.calls.map(([url, options]) => [url, options.method])).toEqual(
+      [video, finalizedVideo, cover, finalizedCover].map(path => [host + '/' + path + '?signature=fixture', 'HEAD']),
+    )
+    expect(responseDestroyed).toHaveBeenCalledTimes(4)
+  })
+
+  test('uses bounded ranged GET for an audio source that rejects HEAD and validates its finalized file', async () => {
+    const audio = `posts/member-audios/${scope}/clip.mp3`
+    const finalizedAudio = `posts/member-audios-finalized/${scope}/1234_fixture.mp3`
+    reply(405)
+    reply(206, { 'content-type': 'audio/mpeg', 'content-length': '1', 'content-range': 'bytes 0-0/832' })
+    reply(200, { 'content-type': 'audio/mpeg', 'content-length': '832' })
+
+    const { content } = await finalizeMemberArchiveAudioContent({
+      title: 'Audio post',
+      audios: [{ title: 'First track', fileID: 'cloud://env/' + audio, duration: 12, size: 1, ext: 'mp3' }],
+    }, openid, communityId, deps)
+
+    expect(content.audios).toEqual([{
+      title: 'First track', fileID: 'cloud://env/' + finalizedAudio, duration: 12, size: 832, ext: 'mp3',
+    }])
+    expect(mockHttpsRequest).toHaveBeenNthCalledWith(2, host + '/' + audio + '?signature=fixture',
+      expect.objectContaining({ method: 'GET', headers: { Range: 'bytes=0-0' } }),
+      expect.any(Function),
+    )
+    expect(responseDestroyed).toHaveBeenCalledTimes(3)
+  })
+
+  test('destroys a stalled HEAD request without starting a ranged GET after the deadline', async () => {
+    jest.useFakeTimers()
+    const destroy = jest.fn()
+    mockHttpsRequest.mockReturnValue({ once: jest.fn(), end: jest.fn(), destroy })
+    try {
+      const result = expect(inspectRemoteObject(host + '/stalled.mp4'))
+        .rejects.toThrow('读取上传文件元数据超时')
+      await jest.advanceTimersByTimeAsync(5000)
+      await result
+      expect(destroy).toHaveBeenCalledTimes(1)
+      expect(mockHttpsRequest).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 

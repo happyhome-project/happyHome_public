@@ -1751,7 +1751,8 @@ async function handleSubmit() {
     if (archiveFormat.value === 'audio') {
       audioSubmitEditor = requireAudioPublishEditorSubmissionHandle(audioEditorRef.value)
       if (!audioSubmitEditor.claimPendingUploadsForSubmission()) {
-        throw new Error('音频编辑器当前无法提交，请稍后重试')
+        uni.showToast({ title: '音频编辑器当前无法提交，请稍后重试', icon: 'none' })
+        return
       }
       audioSubmissionClaimed = true
       audioSubmissionInFlight.value = true
@@ -1807,13 +1808,18 @@ async function handleSubmit() {
     }
     if (isEditMode.value) await handleEditSubmitResult(result)
     else await handleAuditSubmitResult(result)
-  } catch (error: any) {
+  } catch (error) {
     if (audioSubmitEditor && audioSubmissionClaimed) {
       await settleAudioSubmitEditor(audioSubmitEditor, 'retry')
       audioSubmissionClaimed = false
       audioSubmissionInFlight.value = false
     }
-    uni.showModal({ title: isEditMode.value ? '保存失败' : '发布失败', content: error?.message ?? '请重试' })
+    console.error('[create] submission failed', error)
+    uni.showModal({
+      title: isEditMode.value ? '保存失败' : '发布失败',
+      content: '请稍后重试。',
+      showCancel: false,
+    })
   } finally {
     submitting.value = false
   }
