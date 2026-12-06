@@ -261,22 +261,31 @@ test('video audits use the supported bounded snapshot configuration', () => {
   }
 })
 
-test('video job decisions come only from the expected job and its top-level terminal result', async () => {
-  const jobId = 'v123456789'
-  const job = (fields: string) => `<Response><JobsDetail><JobId>${jobId}</JobId>${fields}</JobsDetail></Response>`
-  await expect(parseTencentCiVideoJob(job('<State>Auditing</State><Result>0</Result>'), jobId))
-    .resolves.toMatchObject({ jobId, status: 'pending' })
-  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), jobId))
-    .resolves.toMatchObject({ jobId, status: 'pass' })
-  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>1</Result><Snapshot><Result>0</Result></Snapshot>'), jobId))
-    .resolves.toMatchObject({ jobId, status: 'rejected' })
-  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>2</Result>'), jobId))
-    .resolves.toMatchObject({ jobId, status: 'review' })
-  await expect(parseTencentCiVideoJob(job('<State>Failed</State>'), jobId))
-    .resolves.toMatchObject({ jobId, status: 'review' })
-  await expect(parseTencentCiVideoJob(job('<State>Success</State><Snapshot><Result>0</Result></Snapshot>'), jobId))
-    .rejects.toThrow('valid video decision')
-  await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), 'v987654321'))
+test.each(['v123456789', 'av123456789'])(
+  'video job %s uses only its expected identity and top-level terminal result',
+  async (jobId) => {
+    const job = (fields: string) => `<Response><JobsDetail><JobId>${jobId}</JobId>${fields}</JobsDetail></Response>`
+    await expect(parseTencentCiVideoJob(job('<State>Submitted</State>')))
+      .resolves.toMatchObject({ jobId, status: 'pending' })
+    await expect(parseTencentCiVideoJob(job('<State>Auditing</State><Result>0</Result>'), jobId))
+      .resolves.toMatchObject({ jobId, status: 'pending' })
+    await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), jobId))
+      .resolves.toMatchObject({ jobId, status: 'pass' })
+    await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>1</Result><Snapshot><Result>0</Result></Snapshot>'), jobId))
+      .resolves.toMatchObject({ jobId, status: 'rejected' })
+    await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>2</Result>'), jobId))
+      .resolves.toMatchObject({ jobId, status: 'review' })
+    await expect(parseTencentCiVideoJob(job('<State>Failed</State>'), jobId))
+      .resolves.toMatchObject({ jobId, status: 'review' })
+    await expect(parseTencentCiVideoJob(job('<State>Success</State><Snapshot><Result>0</Result></Snapshot>'), jobId))
+      .rejects.toThrow('valid video decision')
+    await expect(parseTencentCiVideoJob(job('<State>Success</State><Result>0</Result>'), 'v987654321'))
+      .rejects.toThrow('expected video job')
+  },
+)
+
+test('video job IDs must fit in one safe URL path segment', async () => {
+  await expect(parseTencentCiVideoJob('<Response><JobsDetail><JobId>av123456/789</JobId><State>Submitted</State></JobsDetail></Response>'))
     .rejects.toThrow('expected video job')
 })
 
@@ -307,7 +316,7 @@ test('member video cannot incur a provider charge before the reconciliation task
 
 test('timer rejects a spoofed trigger and only polls the recorded job with runtime credentials', async () => {
   const token = 'video-test-token'.repeat(3)
-  const jobId = 'v123456789'
+  const jobId = 'av123456789'
   const content = { title: 'video under audit' }
   const digest = computeContentRevisionDigest(content as any)
   const post = {
