@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import './wechat-audit-push-access.test.mjs'
-import { configureWechatAuditDirectPush, WECHAT_AUDIT_EVENT_FUNCTION } from './wechat-audit-direct-config.mjs'
+import { configureWechatAuditDirectPush, readWechatIdePushResponse, WECHAT_AUDIT_EVENT_FUNCTION } from './wechat-audit-direct-config.mjs'
 import { configureWechatAuditCallback, readWechatAuditCallbackEnv, verifyWechatAuditCallback } from './wechat-audit-callback-config.mjs'
 
 const APP_ID = 'wx0123456789abcdef'
@@ -88,6 +88,23 @@ test('leaves a live, exact WeChat media audit subscription in place', async () =
   const result = await configureWechatAuditDirectPush(options)
   assert.equal(result.subscriptionEnabled, true)
   assert.deepEqual(steps, ['protect', 'probe', 'recheck', 'recheck', 'enable'])
+})
+
+test('keeps the official asynchronous subscription task for release recovery', () => {
+  const pending = { status: 'pending', taskId: 'id-123', message: 'internal prompt text' }
+  const tool = 'cloud_manage_msg_push'
+  const responses = [
+    'DevTools\n' + JSON.stringify(pending),
+    JSON.stringify({ ok: true, result: pending }),
+    'Waiting for confirmation (pending)\nTask ID: id-123',
+  ]
+  for (const response of responses) {
+    assert.throws(() => readWechatIdePushResponse(response, tool), (error) => {
+      assert.deepEqual(error.result, { pendingTask: { tool, taskId: 'id-123', status: 'pending' } })
+      assert.doesNotMatch(error.message, /internal prompt text/)
+      return true
+    })
+  }
 })
 
 function variables(values) {

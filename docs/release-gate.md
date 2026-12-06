@@ -146,6 +146,8 @@ The admin fixture path invokes the `admin` function directly with a controlled `
 
 CloudBase direct push sends `wxa_media_check` to the private `wechat-media-audit-event` Event function. For an authorized activation, set `HH_RELEASE_CONFIGURE_MEDIA_AUDIT=wechat-direct` when publishing the prepared session that includes this function. The official DevTools message-push CLI must have access to the release app. The release preserves other subscriptions and checks the exact environment and destination after activation.
 
+If DevTools returns a pending subscription task, approve it in DevTools and check that exact task with `wechatide -c codex polling_task_result --task-id <task-id>` before resuming the prepared release. The media-audit configuration stage records the pending task ID. Resume after confirming the original task succeeded and following the release lock recovery procedure. A pending or indeterminate task cannot be resubmitted.
+
 The function starts disabled. Before enabling it, the release verifies the legacy CloudBase permissions, adds a function-specific client deny, verifies the function has no HTTP gateway route, and proves an ordinary `wx.cloud.callFunction` request receives a permission denial. The registered HTTP API policy for ordinary roles must keep its default function deny. For rollback, disable this event subscription and turn off `WX_MEDIA_AUDIT_DIRECT_ENABLED` on the Event function. Verify an audio post and both video and audio covers through the production mini-program to confirm delivery and automatic visibility.
 
 #### Signed HTTPS delivery

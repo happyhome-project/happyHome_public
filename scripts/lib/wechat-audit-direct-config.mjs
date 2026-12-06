@@ -14,6 +14,32 @@ function quotePowerShell(arg) {
   return "'" + String(arg).replaceAll("'", "''") + "'"
 }
 
+export function readWechatIdePushResponse(output, tool) {
+  let data = null
+  try {
+    const start = output.search(/^\s*\{/m)
+    if (start >= 0) data = JSON.parse(output.slice(start))
+  } catch {}
+  const pendingText = !data && /\bpending\b|待确认|等待.*(?:确认|授权)/i.test(output)
+  const pending = pendingText
+    ? { taskId: output.match(/(?:taskId|task[ _-]+id|任务\s*ID)\s*[:：=]\s*["']?([a-zA-Z0-9_.:-]+)/i)?.[1] }
+    : [data, data?.result].find((value) => value?.status === 'pending')
+  if (pending) {
+    const taskId = String(pending.taskId || '')
+    if (!/^[a-zA-Z0-9_.:-]{1,160}$/.test(taskId)) {
+      throw new Error('WeChat DevTools returned an unrecognized pending message push task')
+    }
+    const error = new Error('Confirm the WeChat message push operation in DevTools, then verify this existing task before retrying')
+    error.result = { pendingTask: { tool, taskId, status: 'pending' } }
+    throw error
+  }
+  if (!data) throw new Error('WeChat DevTools did not return a message push response')
+  if (data?.ok !== true || data.result?.success !== true) {
+    throw new Error('WeChat DevTools did not authorize or complete the message push command')
+  }
+  return data.result
+}
+
 async function callWechatIde(cli, args) {
   const ideArgs = ['-c', 'codex', ...args]
   let output
@@ -24,20 +50,13 @@ async function callWechatIde(cli, args) {
           `& ${[cli, ...ideArgs].map(quotePowerShell).join(' ')}`], options)
       : await run(cli, ideArgs, options)
     output = result.stdout
-  } catch {
+  } catch (error) {
+    const response = error.stdout || error.stderr
+    if (!response) throw new Error('WeChat DevTools message push command failed')
+    readWechatIdePushResponse(response, args[0])
     throw new Error('WeChat DevTools message push command failed')
   }
-
-  let data
-  try {
-    data = JSON.parse(output)
-  } catch {
-    throw new Error('WeChat DevTools did not return a message push response')
-  }
-  if (data?.ok !== true || data.result?.success !== true) {
-    throw new Error('WeChat DevTools did not authorize or complete the message push command')
-  }
-  return data.result
+  return readWechatIdePushResponse(output, args[0])
 }
 
 export function createWechatAuditPushClient({ cli, appId, envId }) {
