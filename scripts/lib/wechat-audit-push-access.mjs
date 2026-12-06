@@ -3,6 +3,8 @@ import { createReleaseCloudBaseManager } from './release-scf-function-config.mjs
 
 const FUNCTION_NAME = 'wechat-media-audit-event'
 const ROUTE_PAGE_SIZE = 50
+const TRIGGER_PAGE_SIZE = 20
+const HTTP_TRIGGER_TYPES = new Set(['http', 'apigw', 'clb'])
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -69,6 +71,36 @@ async function assertNoGatewayRoute(tcb, envId) {
   } while (routeIds.size < total)
 }
 
+async function assertNoScfHttpTrigger(scf, target) {
+  const triggerIds = new Set()
+  let total
+  // An unfiltered ListTriggers covers HTTP URLs for all versions and aliases.
+  do {
+    const offset = triggerIds.size
+    const page = await call(scf, 'ListTriggers', { ...target, Offset: offset, Limit: TRIGGER_PAGE_SIZE })
+    if (!hasRequestId(page) || !Array.isArray(page.Triggers) || !Number.isSafeInteger(page.TotalCount)
+      || page.TotalCount < offset || (total !== undefined && total !== page.TotalCount)
+      || page.Triggers.length > TRIGGER_PAGE_SIZE || page.Triggers.length > page.TotalCount - offset
+      || (offset < page.TotalCount && page.Triggers.length === 0)) {
+      throw new Error('Could not verify the complete SCF trigger list for the WeChat audit Event function')
+    }
+    total = page.TotalCount
+    for (const trigger of page.Triggers) {
+      if (typeof trigger?.Type !== 'string' || !trigger.Type.trim()
+        || typeof trigger.Qualifier !== 'string' || !trigger.Qualifier
+        || typeof trigger.TriggerName !== 'string' || !trigger.TriggerName) {
+        throw new Error('Could not verify the SCF trigger target for the WeChat audit Event function')
+      }
+      const triggerId = JSON.stringify([trigger.Qualifier, trigger.TriggerName, trigger.Type])
+      if (triggerIds.has(triggerId)) throw new Error('Could not verify unique SCF triggers for the WeChat audit Event function')
+      if (HTTP_TRIGGER_TYPES.has(trigger.Type.trim().toLowerCase())) {
+        throw new Error('The WeChat audit Event function must have no SCF HTTP trigger')
+      }
+      triggerIds.add(triggerId)
+    }
+  } while (triggerIds.size < total)
+}
+
 async function openAccessCheck(envId, managerFactory) {
   if (typeof envId !== 'string' || !envId) throw new Error('WeChat audit push protection requires the release environment')
   const app = managerFactory(envId)
@@ -84,11 +116,13 @@ async function openAccessCheck(envId, managerFactory) {
   }
 
   const scf = app.commonService('scf')
-  const detail = await call(scf, 'GetFunction', { Namespace: namespace, FunctionName: FUNCTION_NAME, ShowCode: 'FALSE' })
+  const target = { Namespace: namespace, FunctionName: FUNCTION_NAME }
+  const detail = await call(scf, 'GetFunction', { ...target, ShowCode: 'FALSE' })
   if (!hasRequestId(detail) || detail.FunctionName !== FUNCTION_NAME || detail.Namespace !== namespace
     || detail.Type !== 'Event' || detail.Status !== 'Active') {
     throw new Error('Could not verify the active WeChat audit Event function')
   }
+  await assertNoScfHttpTrigger(scf, target)
 
   // Legacy HTTP API defaults deny ordinary roles. Only rely on those defaults
   // when the control plane confirms that there are no custom policy entries.
@@ -108,7 +142,7 @@ async function readProtected(envId, managerFactory, expectedRules) {
   if (rules[FUNCTION_NAME]?.invoke !== false || (expectedRules && !isDeepStrictEqual(rules, expectedRules))) {
     throw new Error('Could not read back the protected WeChat audit FUNCTION rule')
   }
-  return { legacyClientDenied: true, httpApiOrdinaryRolesDenied: true, httpGatewayUnbound: true }
+  return { legacyClientDenied: true, httpApiOrdinaryRolesDenied: true, httpGatewayUnbound: true, scfHttpTriggerAbsent: true }
 }
 
 export async function assertWechatAuditPushProtected({ envId, managerFactory = createReleaseCloudBaseManager } = {}) {

@@ -5,10 +5,14 @@ import { assertWechatAuditPushProtected, protectWechatAuditPush } from './wechat
 const ENV_ID = 'audit-fixture-env'
 const FUNCTION_NAME = 'wechat-media-audit-event'
 const REQUEST_ID = 'response-received'
-const PROTECTED = { legacyClientDenied: true, httpApiOrdinaryRolesDenied: true, httpGatewayUnbound: true }
+const PROTECTED = { legacyClientDenied: true, httpApiOrdinaryRolesDenied: true, httpGatewayUnbound: true, scfHttpTriggerAbsent: true }
 
 function route(name, index = 0) {
   return { Name: name, APIId: `route-${index}`, ServiceId: ENV_ID, EnvId: ENV_ID, Path: '/alias' }
+}
+
+function scfTrigger(type, index = 0, qualifier = '$LATEST') {
+  return { Type: type, TriggerName: `trigger-${index}`, Qualifier: qualifier }
 }
 
 function harness(overrides = {}) {
@@ -39,6 +43,12 @@ function harness(overrides = {}) {
                 assert.equal(service, 'scf')
                 assert.deepEqual(Param, { Namespace: 'audit-namespace', FunctionName: FUNCTION_NAME, ShowCode: 'FALSE' })
                 return { RequestId: REQUEST_ID, FunctionName: FUNCTION_NAME, Namespace: 'audit-namespace', Type: 'Event', Status: 'Active', ...overrides.detail }
+              }
+              if (Action === 'ListTriggers') {
+                assert.equal(service, 'scf')
+                assert.deepEqual(Param, { Namespace: 'audit-namespace', FunctionName: FUNCTION_NAME, Offset: Param.Offset, Limit: 20 })
+                const triggers = overrides.scfTriggers || []
+                return { RequestId: REQUEST_ID, TotalCount: triggers.length, Triggers: triggers.slice(Param.Offset, Param.Offset + Param.Limit), ...overrides.scfTriggerResponse }
               }
               if (Action === 'DescribeResourcePolicyList') {
                 assert.equal(service, 'lowcode')
@@ -128,4 +138,30 @@ test('avoids overwriting another rule change during release fencing', async () =
   const { calls, options } = harness({ afterFence: rules => ({ ...rules, otherFn: { invoke: false } }) })
   await assert.rejects(protectWechatAuditPush(options), /rules changed during release fencing/)
   assert.ok(!calls.includes('ModifySecurityRule'))
+})
+
+test('permits complete non-HTTP SCF triggers and rejects HTTP triggers on later qualifiers', async () => {
+  const scfTriggers = Array.from({ length: 20 }, (_, index) => scfTrigger('timer', index))
+  const valid = harness({ scfTriggers })
+  assert.deepEqual(await protectWechatAuditPush(valid.options), { changed: true, ...PROTECTED })
+
+  for (const type of ['http', 'apigw', 'clb']) {
+    const invalid = harness({ scfTriggers: [...scfTriggers, scfTrigger(type, 20, 'another-alias')] })
+    await assert.rejects(protectWechatAuditPush(invalid.options), /must have no SCF HTTP trigger/)
+    assert.equal(invalid.calls.filter(action => action === 'ListTriggers').length, 2)
+    assert.ok(!invalid.calls.includes('ModifySecurityRule'))
+  }
+})
+
+test('rejects an incomplete or malformed SCF trigger response before mutation', async () => {
+  for (const scfTriggerResponse of [
+    { TotalCount: 1, Triggers: [] },
+    { TotalCount: 0, Triggers: null },
+    { TotalCount: 1, Triggers: [{ Type: '' }] },
+    { TotalCount: 0, Triggers: [], RequestId: '' },
+  ]) {
+    const { calls, options } = harness({ scfTriggerResponse })
+    await assert.rejects(protectWechatAuditPush(options), /SCF trigger/)
+    assert.ok(!calls.includes('ModifySecurityRule'))
+  }
 })
