@@ -78,6 +78,7 @@ interface AuditSubmitResult {
 type CiMethod = 'GET' | 'POST'
 type CiCredentials = { secretId: string; secretKey: string; sessionToken?: string }
 const CI_VIDEO_AUDIT_PATH = '/video/auditing'
+const CI_VIDEO_JOB_ID = /^[a-z0-9_-]{8,128}$/i
 const CI_REQUEST_TIMEOUT_MS = 8000
 const CI_RESPONSE_MAX_BYTES = 8 * 1024 * 1024
 const CI_VIDEO_POLL_DELAY_MS = 60 * 1000
@@ -826,7 +827,7 @@ export async function parseTencentCiVideoJob(xml: string, expectedJobId?: string
   const field = (key: string) => Array.isArray(job?.[key]) && job[key].length === 1 && typeof job[key][0] === 'string'
     ? job[key][0] as string : ''
   const jobId = field('JobId')
-  if (!/^v[\w-]{8,127}$/.test(jobId) || (expectedJobId && jobId !== expectedJobId)) {
+  if (!CI_VIDEO_JOB_ID.test(jobId) || (expectedJobId && jobId !== expectedJobId)) {
     throw new Error('Tencent CI response did not contain the expected video job')
   }
   const state = field('State')
@@ -1518,7 +1519,7 @@ async function reconcileTencentCiVideoTask(task: ContentAuditTask, cfg: ReturnTy
       result = { status: 'review', provider: 'tencent_ci', reason: 'Tencent CI video submission receipt unavailable' }
     } else {
       try {
-        if (!/^v[\w-]{8,127}$/.test(jobId)) throw new Error('Invalid stored video job')
+        if (!CI_VIDEO_JOB_ID.test(jobId)) throw new Error('Invalid stored video job')
         const host = `${cfg.bucket}.ci.${cfg.region}.myqcloud.com`
         const response = await requestCiXml('GET', host, `${CI_VIDEO_AUDIT_PATH}/${jobId}`, cfg)
         if (response.statusCode !== 200) throw new Error(`Tencent CI query HTTP ${response.statusCode}`)
