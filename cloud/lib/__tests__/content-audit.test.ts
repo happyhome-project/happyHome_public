@@ -280,6 +280,31 @@ test('video job decisions come only from the expected job and its top-level term
     .rejects.toThrow('expected video job')
 })
 
+test('member video cannot incur a provider charge before the reconciliation task is reserved', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env, TENCENT_CI_BUCKET: 'fixture-12345', TENCENT_CI_REGION: 'ap-shanghai', TENCENT_CI_VIDEO_ENABLED: '1',
+  })
+  const send = jest.spyOn(https, 'request').mockImplementation(() => { throw new Error('Provider request must not run') })
+  ;(db.create as jest.Mock).mockRejectedValue(new Error('database unavailable'))
+  try {
+    await expect(withCiRuntimeContext({
+      TENCENTCLOUD_SECRETID: 'test-id', TENCENTCLOUD_SECRETKEY: 'test-key', TENCENTCLOUD_SESSIONTOKEN: 'test-token',
+    }, () => auditPostContent({
+      postId: 'video-post', communityId: 'test-community', sectionId: 'video-section',
+      authorId: 'test-user', source: 'user', contentRevision: 'new-video-revision',
+      section: { widgets: [{ widgetId: 'videos', type: 'video_group', label: 'video' }] } as any,
+      content: { videos: [{ source: 'cos', fileID: 'cloud://fixture/video.mp4' }] } as any,
+    }))).rejects.toThrow('database unavailable')
+    expect(db.create).toHaveBeenCalledWith('content_audit_tasks', expect.objectContaining({
+      provider: 'tencent_ci', status: 'pending', videoAuditCheckAt: expect.any(String),
+    }))
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    send.mockRestore()
+    env.restore()
+  }
+})
+
 test('timer rejects a spoofed trigger and only polls the recorded job with runtime credentials', async () => {
   const token = 'video-test-token'.repeat(3)
   const jobId = 'v123456789'

@@ -749,6 +749,10 @@ export function buildTencentCiAuditRequestBody(type: AuditTargetType, inputXml: 
     const snapshot = '<Snapshot><Mode>Average</Mode><Count>60</Count></Snapshot>'
     return `<Request><Input>${inputXml}</Input><Conf>${policy}${snapshot}<DetectContent>${detectSound}</DetectContent></Conf></Request>`
   }
+  return buildLegacyTencentCiAuditRequestBody(type, inputXml)
+}
+
+function buildLegacyTencentCiAuditRequestBody(type: AuditTargetType, inputXml: string): string {
   const imageBizType = String(process.env.TENCENT_CI_IMAGE_BIZ_TYPE || '').trim()
   const normalizedInputXml = type === 'image'
     ? `${inputXml}<LargeImageDetect>1</LargeImageDetect>`
@@ -886,19 +890,21 @@ async function submitTencentTarget(target: AuditTarget, source: 'user' | 'admin'
     const inputXml = target.type === 'text'
       ? `<Content>${Buffer.from(target.text || '', 'utf-8').toString('base64')}</Content>`
       : `<Url>${xmlEscape(await resolveTargetUrl(target))}</Url>`
-    const body = buildTencentCiAuditRequestBody(target.type, inputXml)
+    const body = userVideo
+      ? buildTencentCiAuditRequestBody('video', inputXml)
+      : buildLegacyTencentCiAuditRequestBody(target.type, inputXml)
     const res = await requestCiXml('POST', host, pathname, cfg, body)
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      if (target.type === 'video') return { status: 'review', provider: 'tencent_ci', reason: `Tencent CI video HTTP ${res.statusCode}` }
+      if (userVideo) return { status: 'review', provider: 'tencent_ci', reason: `Tencent CI video HTTP ${res.statusCode}` }
       return { status: 'review', provider: 'manual', reason: `Tencent CI HTTP ${res.statusCode}: ${res.body.slice(0, 200)}` }
     }
-    if (target.type === 'video') return await parseTencentCiVideoJob(res.body)
+    if (userVideo) return await parseTencentCiVideoJob(res.body)
     return parseTencentCiAuditResponse(target.type, res.body)
   } catch (error: any) {
     return {
       status: 'review',
-      provider: 'manual',
-      reason: target.type === 'video' ? 'Tencent CI video audit unavailable' : `Tencent CI audit unavailable: ${String(error?.message || error).slice(0, 200)}`,
+      provider: userVideo ? 'tencent_ci' : 'manual',
+      reason: userVideo ? 'Tencent CI video audit unavailable' : `Tencent CI audit unavailable: ${String(error?.message || error).slice(0, 200)}`,
     }
   }
 }
@@ -909,6 +915,19 @@ async function submitTarget(target: AuditTarget, source: 'user' | 'admin', openi
     return submitWechatTarget(target, openid)
   }
   return submitTencentTarget(target, source)
+}
+
+function auditTaskResultData(result: AuditSubmitResult) {
+  return {
+    provider: result.provider,
+    status: result.status,
+    traceId: result.traceId || '',
+    jobId: result.jobId || '',
+    suggest: result.suggest || '',
+    label: result.label || '',
+    reason: result.reason || '',
+    raw: result.raw || null,
+  }
 }
 
 async function createAuditTask(params: {
@@ -922,6 +941,7 @@ async function createAuditTask(params: {
   targetIndex: number
   target: AuditTarget
   result: AuditSubmitResult
+  reserveVideo?: boolean
 }) {
   const now = nowIso()
   const taskData = {
@@ -935,24 +955,18 @@ async function createAuditTask(params: {
     expectedTargetCount: params.expectedTargetCount,
     targetIndex: params.targetIndex,
     targetType: params.target.type,
-    provider: params.result.provider,
-    status: params.result.status,
     targetLabel: params.target.label,
     targetRef: params.target.fileID || params.target.url || '',
-    traceId: params.result.traceId || '',
-    jobId: params.result.jobId || '',
-    suggest: params.result.suggest || '',
-    label: params.result.label || '',
-    reason: params.result.reason || '',
-    raw: params.result.raw || null,
+    ...auditTaskResultData(params.result),
     createdAt: now,
     updatedAt: now,
-    ...(params.target.type === 'video' && params.result.provider === 'tencent_ci' && params.result.status === 'pending' && params.result.jobId
+    ...(params.reserveVideo
       ? { videoAuditCheckAt: new Date(Date.now() + CI_VIDEO_POLL_DELAY_MS).toISOString() }
       : {}),
   }
   const taskId = await db.create(AUDIT_TASKS, taskData)
   await reconcileTaskFromCallbackRecord({ _id: taskId, ...taskData } as ContentAuditTask)
+  return taskId
 }
 
 async function auditTargetsConcurrently(params: {
@@ -975,9 +989,7 @@ async function auditTargetsConcurrently(params: {
       const index = nextIndex
       nextIndex += 1
       const target = params.targets[index]
-      const result = await submitTarget(target, params.source, params.authorId)
-      results[index] = result
-      await createAuditTask({
+      const task = {
         postId: params.postId,
         communityId: params.communityId,
         sectionId: params.sectionId,
@@ -987,8 +999,24 @@ async function auditTargetsConcurrently(params: {
         expectedTargetCount: params.targets.length,
         targetIndex: index,
         target,
-        result,
-      })
+      }
+      if (params.source === 'user' && target.type === 'video' && !target.forceManual && ciVideoRuntimeConfig().enabled) {
+        // Persist the obligation to reconcile before sending the chargeable request.
+        const taskId = await createAuditTask({
+          ...task, reserveVideo: true, result: { status: 'pending', provider: 'tencent_ci' },
+        })
+        const result = await submitTarget(target, params.source, params.authorId)
+        await db.updateById(AUDIT_TASKS, taskId, {
+          ...auditTaskResultData(result),
+          raw: db.replaceValue(result.raw || null),
+          updatedAt: nowIso(),
+        })
+        results[index] = result
+      } else {
+        const result = await submitTarget(target, params.source, params.authorId)
+        results[index] = result
+        await createAuditTask({ ...task, result })
+      }
     }
   }))
 
@@ -1485,14 +1513,19 @@ async function reconcileTencentCiVideoTask(task: ContentAuditTask, cfg: ReturnTy
 
   if (claimed.status === 'pending') {
     let result: AuditSubmitResult | undefined
-    try {
-      if (!jobId || !/^v[\w-]{8,127}$/.test(jobId)) throw new Error('Invalid stored video job')
-      const host = `${cfg.bucket}.ci.${cfg.region}.myqcloud.com`
-      const response = await requestCiXml('GET', host, `${CI_VIDEO_AUDIT_PATH}/${jobId}`, cfg)
-      if (response.statusCode !== 200) throw new Error(`Tencent CI query HTTP ${response.statusCode}`)
-      result = await parseTencentCiVideoJob(response.body, jobId)
-    } catch {
-      // A transient transport or provider error leaves the next scheduled check armed.
+    if (!jobId) {
+      // An interrupted submission can have been charged. Keep it for review without sending again.
+      result = { status: 'review', provider: 'tencent_ci', reason: 'Tencent CI video submission receipt unavailable' }
+    } else {
+      try {
+        if (!/^v[\w-]{8,127}$/.test(jobId)) throw new Error('Invalid stored video job')
+        const host = `${cfg.bucket}.ci.${cfg.region}.myqcloud.com`
+        const response = await requestCiXml('GET', host, `${CI_VIDEO_AUDIT_PATH}/${jobId}`, cfg)
+        if (response.statusCode !== 200) throw new Error(`Tencent CI query HTTP ${response.statusCode}`)
+        result = await parseTencentCiVideoJob(response.body, jobId)
+      } catch {
+        // A transient transport or provider error leaves the next scheduled check armed.
+      }
     }
     if (!result || result.status === 'pending') {
       if (now - Date.parse(claimed.createdAt) < CI_VIDEO_REVIEW_AFTER_MS) return result ? 'pending' : 'retry'

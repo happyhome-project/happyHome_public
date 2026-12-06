@@ -1836,6 +1836,24 @@ async function runFormalRelease(options = {}) {
           return { result: remainingCloud }
         }),
         runBasicCloudSmoke: async () => {
+          if (!plannedCloudFunctions.length) return null
+          if (!releaseCloudSmokeFunctions.length) {
+            await releaseLedger.skipStage('cloud-smoke', { reason: 'release plan contains only post-release RAG workers' })
+            return null
+          }
+          const smoke = await runLedgerStage(releaseLedger, 'cloud-smoke', {
+            command: `DAG V2 actual cloud smoke (concurrency=${getCloudSmokeConcurrency()})`,
+          }, async () => {
+            await revalidateFormalMutation('cloud-smoke')
+            cloudSmokeSummary = await runCloudSmoke(releaseCloudSmokeFunctions, releaseLedger.runId, {
+              ensureIndexes: false,
+              beforeSmokeCommand: async ({ stage }) => await localExactShaFence(`cloud-smoke:${stage}`),
+              beforeFixtureCleanup: async ({ stage }) => await releaseGuard.beforeRemoteMutation(`cloud-smoke-cleanup:${stage}`),
+            })
+            const evidence = { summaryPath: resolve(cloudSmokeSummary.evidenceDir, 'summary.json') }
+            await releaseGuard.recordStage('cloud-smoke', { evidence })
+            return { evidence, result: cloudSmokeSummary }
+          })
           if (mediaAuditConfiguration.size) {
             await runLedgerStage(releaseLedger, 'media-audit-configuration', {
               command: 'configure and verify authorized media audit infrastructure',
@@ -1859,24 +1877,7 @@ async function runFormalRelease(options = {}) {
               return { result }
             })
           }
-          if (!plannedCloudFunctions.length) return null
-          if (!releaseCloudSmokeFunctions.length) {
-            await releaseLedger.skipStage('cloud-smoke', { reason: 'release plan contains only post-release RAG workers' })
-            return null
-          }
-          return await runLedgerStage(releaseLedger, 'cloud-smoke', {
-            command: `DAG V2 actual cloud smoke (concurrency=${getCloudSmokeConcurrency()})`,
-          }, async () => {
-            await revalidateFormalMutation('cloud-smoke')
-            cloudSmokeSummary = await runCloudSmoke(releaseCloudSmokeFunctions, releaseLedger.runId, {
-              ensureIndexes: false,
-              beforeSmokeCommand: async ({ stage }) => await localExactShaFence(`cloud-smoke:${stage}`),
-              beforeFixtureCleanup: async ({ stage }) => await releaseGuard.beforeRemoteMutation(`cloud-smoke-cleanup:${stage}`),
-            })
-            const evidence = { summaryPath: resolve(cloudSmokeSummary.evidenceDir, 'summary.json') }
-            await releaseGuard.recordStage('cloud-smoke', { evidence })
-            return { evidence, result: cloudSmokeSummary }
-          })
+          return smoke
         },
         publishAdmin: async () => {
           cloudOrchestration = {
