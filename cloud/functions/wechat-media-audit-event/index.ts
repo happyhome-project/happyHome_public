@@ -29,6 +29,7 @@ export const main = async (event: any) => {
     console.log('[wechat-media-audit-event]', JSON.stringify({
       event: 'media_audit_result',
       matched: applied.matched,
+      refreshed: applied.refreshed,
       status: applied.status,
     }))
     return 'success'
