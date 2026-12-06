@@ -518,6 +518,8 @@ function summarizeResults(results: AuditSubmitResult[]): { status: PostAuditStat
   return { status: 'pass', reason: '' }
 }
 
+const AUTOMATIC_AUDIT_ORDER: Record<PostAuditStatus, number> = { pending: 0, pass: 1, review: 2, rejected: 3 }
+
 function pushUnique(targets: AuditTarget[], next: AuditTarget) {
   const key = [next.type, next.widgetId || '', next.text || '', next.fileID || '', next.url || '', next.reason || ''].join('\u0001')
   if (!targets.some((item) => [item.type, item.widgetId || '', item.text || '', item.fileID || '', item.url || '', item.reason || ''].join('\u0001') === key)) {
@@ -1157,6 +1159,13 @@ export async function applyAuditSummary(
         || !currentContent
         || computeContentRevisionDigest(currentContent) !== digest
       ) return { applied: false, candidates: [] }
+      const currentAudit = slot === 'pendingContent' ? currentPost.pendingAuditStatus : currentPost.auditStatus
+      // A cover callback and a video result can summarize the same revision concurrently.
+      // A stale snapshot must not replace an outcome already derived from later task states.
+      if (expectedRevision && !terminalRevision && currentAudit
+        && AUTOMATIC_AUDIT_ORDER[currentAudit] > AUTOMATIC_AUDIT_ORDER[status]) {
+        return { applied: false, candidates: [] }
+      }
       const candidates = displacesPublishedContent
         ? collectMemberAudioCleanupCandidates(currentPost, currentPost.content)
         : []

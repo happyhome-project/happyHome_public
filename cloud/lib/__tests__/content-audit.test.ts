@@ -213,6 +213,23 @@ test('buildCiHttpString follows Tencent CI XML signature newline format', () => 
   )
 })
 
+test.each([['pass', 'pending'], ['review', 'pending'], ['rejected', 'review']] as const)(
+  'the automatic audit transaction cannot overwrite %s with a stale %s for the same content revision',
+  async (currentStatus, staleStatus) => {
+    const content = { title: 'covered video' }
+    const digest = computeContentRevisionDigest(content as any)
+    const snapshot: any = {
+      _id: 'video-post', communityId: 'community-1', status: 'active', area: 'archive', content,
+      contentRevision: 'video-revision-1', contentRevisionDigest: digest, auditStatus: 'pending',
+    }
+    ;(db.transactionGetByIdOrNull as jest.Mock).mockResolvedValueOnce({ ...snapshot, auditStatus: currentStatus })
+    await expect(applyAuditSummary(snapshot._id, 'content', staleStatus, 'older result', snapshot, snapshot.contentRevision, digest))
+      .resolves.toMatchObject({ applied: false, stale: true })
+    expect(db.updateById).not.toHaveBeenCalled()
+    expect(archiveTopicIndex.reconcileArchivePostTopicsInTransaction).not.toHaveBeenCalled()
+  },
+)
+
 test('buildTencentCiAuditRequestBody lets image audits use the default policy', () => {
   const body = buildTencentCiAuditRequestBody('image', '<Url>https://example.com/a.webp</Url>')
 
