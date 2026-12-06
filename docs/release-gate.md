@@ -144,6 +144,12 @@ The admin fixture path invokes the `admin` function directly with a controlled `
 
 ### WeChat media audit callback
 
+CloudBase direct push sends `wxa_media_check` to the private `wechat-media-audit-event` Event function. For an authorized activation, set `HH_RELEASE_CONFIGURE_MEDIA_AUDIT=wechat-direct` when publishing the prepared session that includes this function. The official DevTools message-push CLI must have access to the release app. The release preserves other subscriptions and checks the exact environment and destination after activation.
+
+The function starts disabled. Before enabling it, the release verifies the legacy CloudBase permissions, adds a function-specific client deny, verifies the function has no HTTP gateway route, and proves an ordinary `wx.cloud.callFunction` request receives a permission denial. The registered HTTP API policy for ordinary roles must keep its default function deny. For rollback, disable this event subscription and turn off `WX_MEDIA_AUDIT_DIRECT_ENABLED` on the Event function. Verify an audio post and both video and audio covers through the production mini-program to confirm delivery and automatic visibility.
+
+#### Signed HTTPS delivery
+
 Deploy `wechat-audit-callback` as a dedicated HTTPS function. The Mini Program message-push URL must point to this function, with JSON and plaintext mode. The strong `WX_MESSAGE_TOKEN` in `~/.happyhome/cam.env`, the function environment and the Mini Program console must match. `WX_APPID` must match the release app and `post` needs `WX_APPID/WX_APPSECRET` to submit media checks. Secret values must stay out of release output and evidence.
 
 For an authorized callback configuration change, set `HH_RELEASE_CONFIGURE_MEDIA_AUDIT=wechat` when publishing the prepared session that includes the callback. Under the production lock the release updates only the callback environment, then checks that unsigned HTTPS requests return 403 and a valid signed challenge returns 200. A real audio post with its own cover is needed to confirm delivery from WeChat and visibility after approval.
@@ -154,7 +160,7 @@ For an authorized activation of usage-based video audit, add `tencent-video` to 
 
 The console GET verification must return `echostr` only for a valid WeChat signature. Production acceptance creates an isolated image post through the real mini-program path, records text `pass`, image `pending -> pass`, automatic member visibility, and fixture deletion. Invalid signature, wrong AppID, unsupported/encrypted payload, callback persistence failure, or an image task that remains pending blocks production verification. Rollback disables the message-push URL and restores the previous callback configuration; it must not auto-approve pending posts. Retry old pending posts explicitly only after the repaired callback is live.
 
-As defined in [RAG Release Boundary](#rag-release-boundary), default formal cloud smoke excludes `post-rag-worker` and `post-video-rag-worker`, while retaining real smoke coverage for admin, collaboration-template, community, home-prefetch, http-gateway, member, post, section, user, and wechat-audit-callback.
+As defined in [RAG Release Boundary](#rag-release-boundary), default formal cloud smoke excludes `post-rag-worker` and `post-video-rag-worker`, while retaining real smoke coverage for admin, collaboration-template, community, home-prefetch, http-gateway, member, post, section, user, wechat-audit-callback, and wechat-media-audit-event.
 
 `user` and `section` direct invokes intentionally record OPENID/membership guard evidence instead of forcing production `ALLOW_TEST_OPENID`. Real user OPENID flows remain covered by the mini-program release UI evidence. CloudBase `fn log` can intermittently return `GetFunctionLogDetail InternalError` for non-critical functions; those failures are stored as warnings. The `post.clientLog` runId log is the required log gate and still blocks release if missing.
 

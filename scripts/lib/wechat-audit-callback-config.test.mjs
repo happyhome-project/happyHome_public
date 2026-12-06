@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import './wechat-audit-push-access.test.mjs'
+import { configureWechatAuditDirectPush, WECHAT_AUDIT_EVENT_FUNCTION } from './wechat-audit-direct-config.mjs'
 import { configureWechatAuditCallback, readWechatAuditCallbackEnv, verifyWechatAuditCallback } from './wechat-audit-callback-config.mjs'
 
 const APP_ID = 'wx0123456789abcdef'
@@ -12,6 +14,81 @@ const ENV_ID = 'test-cloudbase'
 const NAMESPACE = 'test-namespace'
 const FUNCTION = 'wechat-audit-callback'
 const SOURCE = { WX_APPID: APP_ID, WX_MESSAGE_TOKEN: TOKEN }
+
+function directPushHarness({ enabled = false, callbacks = [] } = {}) {
+  let config = { pushMode: 'cloudfunction', containerConfig: { qbase_open: false }, enable: enabled, callbacks }
+  const steps = []
+  const exact = { msgType: 'event', event: 'wxa_media_check', env: ENV_ID, functionName: WECHAT_AUDIT_EVENT_FUNCTION, enable: true }
+  return {
+    steps,
+    exact,
+    options: {
+      envId: ENV_ID,
+      appId: APP_ID,
+      pushClient: {
+        list: async () => config,
+        subscribe: async () => {
+          steps.push('subscribe')
+          config = { ...config, enable: true, callbacks: [...config.callbacks, exact] }
+        },
+      },
+      beforeUpdate: async (action) => { steps.push('fence:' + action) },
+      protect: async () => { steps.push('protect'); return {} },
+      verifyClientDenied: async () => { steps.push('probe') },
+      assertProtected: async () => { steps.push('recheck') },
+      openFunction: async ({ functionName }) => ({
+        mergeEnvironment: async (env) => {
+          assert.equal(functionName, WECHAT_AUDIT_EVENT_FUNCTION)
+          assert.deepEqual(env, { WX_APPID: APP_ID, WX_MEDIA_AUDIT_DIRECT_ENABLED: '1' })
+          steps.push('enable')
+          return { changed: true }
+        },
+      }),
+    },
+  }
+}
+
+test('only configures direct push after actual client denial and preserves existing bindings', async () => {
+  const { options, steps } = directPushHarness({
+    enabled: true,
+    callbacks: [{ msgType: 'text', event: '', env: ENV_ID, functionName: 'customer-messages', enable: true }],
+  })
+  const result = await configureWechatAuditDirectPush(options)
+  assert.equal(result.subscriptionEnabled, true)
+  assert.deepEqual(steps, ['protect', 'probe', 'recheck', 'fence:subscribe', 'subscribe', 'recheck', 'enable'])
+})
+
+test('does not take over another WeChat media audit destination', async () => {
+  const { options, steps } = directPushHarness({
+    enabled: true,
+    callbacks: [{ msgType: 'event', event: 'wxa_media_check', env: 'other-env', functionName: 'audit', enable: true }],
+  })
+  await assert.rejects(configureWechatAuditDirectPush(options), /different destination/)
+  assert.deepEqual(steps, [])
+})
+
+test('keeps the handler disabled when ordinary client denial is unavailable', async () => {
+  const { options, steps } = directPushHarness()
+  options.verifyClientDenied = async () => { throw new Error('permission probe failed') }
+  await assert.rejects(configureWechatAuditDirectPush(options), /permission probe failed/)
+  assert.deepEqual(steps, ['protect'])
+})
+
+test('does not turn on unrelated paused WeChat push subscriptions', async () => {
+  const { options, steps } = directPushHarness({
+    callbacks: [{ msgType: 'text', event: '', env: ENV_ID, functionName: 'customer-messages', enable: true }],
+  })
+  await assert.rejects(configureWechatAuditDirectPush(options), /also activate other event subscriptions/)
+  assert.deepEqual(steps, [])
+})
+
+test('leaves a live, exact WeChat media audit subscription in place', async () => {
+  const { exact } = directPushHarness()
+  const { options, steps } = directPushHarness({ enabled: true, callbacks: [exact] })
+  const result = await configureWechatAuditDirectPush(options)
+  assert.equal(result.subscriptionEnabled, true)
+  assert.deepEqual(steps, ['protect', 'probe', 'recheck', 'recheck', 'enable'])
+})
 
 function variables(values) {
   return Object.entries(values).map(([Key, Value]) => ({ Key, Value }))

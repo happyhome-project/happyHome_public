@@ -61,9 +61,10 @@ dns.lookup = function forcedIPv4Lookup(hostname, options, callback) {
 import ci from 'miniprogram-ci'
 import { resolve, dirname, isAbsolute, join } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { execSync, spawn, spawnSync } from 'child_process'
+import { execFile, execSync, spawn, spawnSync } from 'child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
+import { promisify } from 'node:util'
 import { parseArgs as parseCloudSmokeArgs, runCloudReleaseSmoke } from './cloud-release-smoke.mjs'
 import { deployFunctionsWithConcurrency } from './lib/cloudbase-function-deploy.mjs'
 import {
@@ -76,6 +77,7 @@ import {
 } from './lib/cloudbase-http-function.mjs'
 import { configureTencentVideoAudit } from './lib/tencent-video-audit-config.mjs'
 import { configureWechatAuditCallback, readWechatAuditCallbackEnv, verifyWechatAuditCallback } from './lib/wechat-audit-callback-config.mjs'
+import { configureWechatAuditDirectPush, createWechatAuditPushClient, WECHAT_AUDIT_EVENT_FUNCTION } from './lib/wechat-audit-direct-config.mjs'
 import { abortableDelay, runAbortableShellCapture } from './lib/abortable-process.mjs'
 import { createProductionReleaseStore } from './lib/cloudbase-release-store.mjs'
 import { resolveCloudAttestationTimeoutMs } from './lib/release-attestation-timeout.mjs'
@@ -1547,16 +1549,28 @@ async function runFormalRelease(options = {}) {
   }
   releaseContext.cloudFunctions = formalPlan.targets.cloud.functions || []
   const mediaAuditConfiguration = new Set(String(process.env.HH_RELEASE_CONFIGURE_MEDIA_AUDIT || '').split(',').filter(Boolean))
-  if ([...mediaAuditConfiguration].some((provider) => !['tencent-video', 'wechat'].includes(provider))) {
-    throw new Error('HH_RELEASE_CONFIGURE_MEDIA_AUDIT accepts tencent-video and/or wechat')
+  const mediaAuditFunctions = [
+    ['tencent-video', 'post'], ['wechat', WECHAT_AUDIT_CALLBACK], ['wechat-direct', WECHAT_AUDIT_EVENT_FUNCTION],
+  ]
+  if ([...mediaAuditConfiguration].some((provider) => !mediaAuditFunctions.some(([name]) => provider === name))) {
+    throw new Error('HH_RELEASE_CONFIGURE_MEDIA_AUDIT accepts tencent-video, wechat and wechat-direct')
   }
-  for (const [provider, name] of [['tencent-video', 'post'], ['wechat', WECHAT_AUDIT_CALLBACK]]) {
+  if (mediaAuditConfiguration.has('wechat') && mediaAuditConfiguration.has('wechat-direct')) {
+    throw new Error('Select one WeChat media audit delivery mode')
+  }
+  for (const [provider, name] of mediaAuditFunctions) {
     if (mediaAuditConfiguration.has(provider) && !releaseContext.cloudFunctions.includes(name)) {
       throw new Error(`Media audit configuration requires ${name} in the formal release plan`)
     }
   }
   const wxAuditConfig = !prepareOnly && mediaAuditConfiguration.has('wechat')
     ? readWechatAuditCallbackEnv({ expectedAppId: APPID }) : null
+  const wantsWechatDirectPush = !prepareOnly && mediaAuditConfiguration.has('wechat-direct')
+  const devToolsCli = wantsWechatDirectPush ? findDevtoolsCli() : null
+  const wechatPushCli = devToolsCli ? resolve(dirname(devToolsCli), 'wechatide.cmd') : null
+  if (wantsWechatDirectPush && (!wechatPushCli || !existsSync(wechatPushCli) || !existsSync(MP_DIST))) {
+    throw new Error('WeChat direct push requires the official DevTools message push CLI and a built Mini Program')
+  }
   const releaseLedger = await createReleaseRunLedger({
     root: ROOT,
     runId: releaseRunId,
@@ -1866,6 +1880,33 @@ async function runFormalRelease(options = {}) {
                   beforeUpdate: async () => await revalidateFormalMutation('wechat-audit-callback:configure'),
                 })
                 result.wechat.http = await verifyWechatAuditCallback(options)
+              }
+              if (wantsWechatDirectPush) {
+                const envId = releaseContext.envId
+                const pushClient = createWechatAuditPushClient({ cli: wechatPushCli, appId: APPID, envId })
+                result.wechatDirect = await configureWechatAuditDirectPush({
+                  envId,
+                  appId: APPID,
+                  pushClient,
+                  beforeUpdate: async (action) => await revalidateFormalMutation(`wechat-media-audit-event:${action}`),
+                  verifyClientDenied: async () => {
+                    const result = await promisify(execFile)(process.execPath, [
+                      resolve(ROOT, 'scripts/test-mp-release-ui.mjs'), '--verify-wechat-audit-access',
+                    ], {
+                      cwd: ROOT,
+                      env: {
+                        ...process.env,
+                        TCB_ENV: envId,
+                        HH_WECHAT_AUDIT_APP_ID: APPID,
+                        WECHAT_DEVTOOLS_PROJECT_PATH: MP_DIST,
+                      },
+                      timeout: 240000,
+                    })
+                    if (!result.stdout.includes('HH_WECHAT_AUDIT_ORDINARY_CLIENT_DENIED')) {
+                      throw new Error('WeChat media audit lacks ordinary client denial evidence')
+                    }
+                  },
+                })
               }
               if (mediaAuditConfiguration.has('tencent-video')) {
                 result.tencentVideo = await configureTencentVideoAudit({

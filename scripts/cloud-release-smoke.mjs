@@ -13,7 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 
 export const DEFAULT_ENV_ID = 'cloudbase-3gh862acb1505ff3'
-export const DEFAULT_FUNCTIONS = ['user', 'community', 'member', 'section', 'collaboration-template', 'post', 'post-rag-worker', 'post-video-rag-worker', 'admin', 'http-gateway', 'home-prefetch', 'wechat-audit-callback']
+export const DEFAULT_FUNCTIONS = ['user', 'community', 'member', 'section', 'collaboration-template', 'post', 'post-rag-worker', 'post-video-rag-worker', 'admin', 'http-gateway', 'home-prefetch', 'wechat-audit-callback', 'wechat-media-audit-event']
 export const REQUIRED_SMOKE_LABELS = [
   'HH_CLOUD_INVOKE_SMOKE_COMMUNITY',
   'HH_CLOUD_INVOKE_SMOKE_MEMBER',
@@ -24,6 +24,7 @@ export const REQUIRED_SMOKE_LABELS = [
   'HH_CLOUD_INVOKE_SMOKE_HTTP_GATEWAY',
   'HH_CLOUD_INVOKE_SMOKE_HOME_PREFETCH',
   'HH_CLOUD_INVOKE_SMOKE_WECHAT_AUDIT_CALLBACK',
+  'HH_CLOUD_INVOKE_SMOKE_WECHAT_MEDIA_AUDIT_EVENT',
   'HH_CLOUD_INVOKE_SMOKE_ADMIN_FIXTURE',
   'HH_CLOUD_LOG_CAPTURE_POST',
   'HH_CLOUD_FIXTURE_CLEANUP_OK',
@@ -384,7 +385,8 @@ export class CloudSmokeRun {
     }
     const expectedStatusCode = Number(opts.expectedStatusCode || 0)
     const expectedFailure = opts.expectedFailure && (!expectedStatusCode || Number(record.functionResult?.statusCode || 0) === expectedStatusCode)
-    const ok = expectedFailure ? true : record.ok
+    const matchesResult = opts.expectedResult === undefined || record.functionResult === opts.expectedResult
+    const ok = (expectedFailure || record.ok) && matchesResult
     if (ok && opts.label) this.addLabel(opts.label)
     if (!ok && opts.required !== false) this.fail(`${fn} invoke failed`, { stage, status: record.status })
     return record
@@ -537,6 +539,13 @@ export class CloudSmokeRun {
         expectedFailure: true,
         expectedStatusCode: 404,
         label: 'HH_CLOUD_INVOKE_SMOKE_WECHAT_AUDIT_CALLBACK',
+      }))
+    }
+    if (this.options.only.includes('wechat-media-audit-event')) {
+      tasks.push(() => this.invoke('wechat-media-audit-event', {}, {
+        name: 'ignore-unrelated-event',
+        expectedResult: 'ignored',
+        label: 'HH_CLOUD_INVOKE_SMOKE_WECHAT_MEDIA_AUDIT_EVENT',
       }))
     }
     if (this.options.only.includes('user')) {
