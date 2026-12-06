@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "changeId": "media-audit-production",
+  "actions": ["ensure-indexes"],
+  "cloudTargets": ["post", "wechat-audit-callback"],
+  "migrations": [],
+  "smokeSuites": [],
+  "releaseImpact": {
+    "cloudFunctions": "Deploy post with Tencent CI runtime-role authorization and scheduled result reconciliation. Configure the WeChat callback and verify signed HTTPS challenge handling.",
+    "adminWeb": "Existing review workflow.",
+    "miniprogram": "Verify a covered video and covered audio appear in the archive list and open in detail after provider approval.",
+    "environmentVariables": [
+      "Use HH_RELEASE_CONFIGURE_MEDIA_AUDIT=tencent-video,wechat during the authorized formal release.",
+      "The guarded operation configures the active CloudBase bucket and region, per-minute video timer, and WX_APPID/WX_MESSAGE_TOKEN from the existing secure configuration."
+    ],
+    "databaseMigrations": ["Ensure the content_audit_tasks provider/targetType/videoAuditCheckAt secondary index before enabling review."]
+  }
+}

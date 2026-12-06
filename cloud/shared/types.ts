@@ -402,6 +402,7 @@ export interface ContentAuditTask {
   targetRef?: string
   traceId?: string
   jobId?: string
+  videoAuditCheckAt?: string
   suggest?: string
   label?: string | number
   reason?: string

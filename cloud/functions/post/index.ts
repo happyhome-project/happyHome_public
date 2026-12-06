@@ -18,6 +18,8 @@ import {
   processMemberAudioCleanupJobs,
   queueMemberAudioCleanupJobsInTransaction,
   recoverMemberAudioCleanupJobs,
+  runTencentCiVideoTimer,
+  withCiRuntimeContext,
   type MemberAudioCleanupCandidate,
 } from '../../lib/content-audit'
 import { buildHomeBootstrap, buildHomeFeed } from '../../lib/home-snapshot'
@@ -1811,7 +1813,8 @@ export async function handleClientLog(params: any, openid?: string) {
   return { success: true, receivedAt: new Date().toISOString() }
 }
 
-export const main = async (event: any, context?: any) => {
+async function dispatch(event: any, context?: any) {
+  if (event?.Type === 'Timer') return runTencentCiVideoTimer(event)
   const { action, _testOpenid, __happyhomeSmokeIdentity, ...params } = event
   const smokeIdentity = resolvePostRagSmokeIdentity(event, action, String(params.communityId || '').trim())
   logPostRagSmokeIdentityAudit(event, action, String(params.communityId || '').trim(), smokeIdentity)
@@ -1846,3 +1849,5 @@ export const main = async (event: any, context?: any) => {
   if (action === 'getMediaUrl') return handleGetMediaUrl(params)
   throw new Error(`Unknown action: ${action}`)
 }
+
+export const main = (event: any, context?: any) => withCiRuntimeContext(context, () => dispatch(event, context))
