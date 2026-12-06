@@ -1565,35 +1565,45 @@ async function writeEvidence({ mp, evidenceDir, evidence }) {
 async function verifyWechatAuditClientAccess({ cliPath, projectPath, idePort, autoPort }) {
   const { HH_WECHAT_AUDIT_APP_ID: appId, TCB_ENV: envId } = process.env
   if (!appId || !envId) throw new Error('WeChat audit access check requires the release app and environment')
-  const started = !(await canConnect('127.0.0.1', autoPort))
+  let started = false
   let mp
   try {
-    if (started) runAutomatorStart(cliPath, buildDevToolsAutoArgs({ projectPath, idePort, autoPort }), 'start WeChat audit access check')
+    if (!(await canConnect('127.0.0.1', autoPort))) {
+      runAutomatorStart(cliPath, buildDevToolsAutoArgs({ projectPath, idePort, autoPort }), 'start WeChat audit access check')
+      started = true
+    }
     mp = await connectMiniProgram(autoPort)
     const result = await withTimeout(mp.evaluate(async (expectedAppId, env) => {
-      if (wx.getAccountInfoSync().miniProgram.appId !== expectedAppId) return { appMatched: false }
+      if (wx.getAccountInfoSync()?.miniProgram?.appId !== expectedAppId) return { appMatched: false }
+      if (!wx.cloud?.callFunction) return { appMatched: true, cloudAvailable: false }
       const call = (name, data) => new Promise((done) => wx.cloud.callFunction({
         name,
         data,
         config: { env },
-        success: () => done({ reached: true }),
-        fail: (error) => done({ reached: false, message: String(error?.errMsg || '') }),
+        success: (response) => done({ reached: true, hasCommunities: Array.isArray(response?.result?.communities) }),
+        fail: (error) => done({
+          reached: false,
+          permissionDenied: /permission[_ ]denied|access[_ ]denied|权限不足|没有权限|无权调用|EXCEED_AUTHORITY/i.test(String(error?.errMsg || '')),
+          errorCode: Number(error?.errCode) || null,
+        }),
       }))
       const baseline = await call('community', { action: 'list' })
       const protectedCall = await call('wechat-media-audit-event', {})
       return {
         appMatched: true,
-        baselineReached: baseline.reached,
-        permissionDenied: !protectedCall.reached && /permission[_ ]denied|access[_ ]denied|权限不足|没有权限|无权调用|EXCEED_AUTHORITY/i.test(protectedCall.message || ''),
+        cloudAvailable: true,
+        baselineReached: baseline.reached && baseline.hasCommunities,
+        permissionDenied: !protectedCall.reached && protectedCall.permissionDenied,
+        errorCode: protectedCall.errorCode || null,
       }
     }, appId, envId), 35000, 'verify WeChat audit cloud function access')
     if (!result?.appMatched || !result.baselineReached || !result.permissionDenied) {
-      throw new Error('WeChat DevTools did not confirm platform denial for the audit Event function')
+      throw new Error('WeChat DevTools did not confirm platform denial for the audit Event function: ' + JSON.stringify(result || {}))
     }
     console.log('HH_WECHAT_AUDIT_ORDINARY_CLIENT_DENIED')
   } finally {
     try {
-      if (mp) await withTimeout(mp.disconnect(), 10000, 'disconnect WeChat audit access check')
+      mp?.disconnect()
     } finally {
       if (started) runCli(cliPath, buildDevToolsCloseArgs({ projectPath, idePort }), { timeout: 15000 })
     }
