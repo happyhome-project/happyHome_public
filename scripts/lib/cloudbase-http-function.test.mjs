@@ -115,4 +115,6 @@ test('formal CloudBase deploy provisions callback access through the guarded hel
   assert.match(source, /ensureWechatAuditHttpAccess\(\{/)
   assert.match(source, /beforeCreate:[^]*beforeFunctionDeploy/)
   assert.match(source, /cloudBaseCreateServiceArgs\(envId\)/)
+  assert.match(source, /const readAccess = async \(\) => \{[^]*?return result\.stdout\s*\}/)
+  assert.match(source, /assertWechatAuditHttpAccess\(access\.stdout\)/)
 })

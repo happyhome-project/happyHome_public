@@ -91,12 +91,13 @@ export function runAbortableShellCapture(commandLine, options = {}, deps = {}) {
       options.signal?.removeEventListener('abort', onAbort)
       handler(value)
     }
+    const finishCapture = (result) => finish(resolve, { ...result, output: `${stdout}${stderr}`, stdout, stderr })
     const onAbort = async () => {
       if (aborting || settled) return
       aborting = true
       try {
         await terminateProcessTree(child, { spawn, platform, graceMs: options.terminationGraceMs || 5_000 })
-        finish(resolve, { ok: false, reason: 'aborted after child close', output: `${stdout}${stderr}`, aborted: true })
+        finishCapture({ ok: false, reason: 'aborted after child close', aborted: true })
       } catch (error) {
         finish(reject, error)
       }
@@ -112,10 +113,10 @@ export function runAbortableShellCapture(commandLine, options = {}, deps = {}) {
       if (!options.silentOutput) options.stderr?.(text)
     })
     child.once('close', (code) => {
-      if (!aborting) finish(resolve, { ok: code === 0, reason: code === 0 ? 'ok' : `exit code ${code}`, output: `${stdout}${stderr}` })
+      if (!aborting) finishCapture({ ok: code === 0, reason: code === 0 ? 'ok' : `exit code ${code}` })
     })
     child.once('error', (error) => {
-      if (!aborting) finish(resolve, { ok: false, reason: String(error?.message || error), output: `${stdout}${stderr}` })
+      if (!aborting) finishCapture({ ok: false, reason: String(error?.message || error) })
     })
     if (options.signal?.aborted) void onAbort()
     else options.signal?.addEventListener('abort', onAbort, { once: true })
