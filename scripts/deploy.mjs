@@ -581,7 +581,7 @@ async function deployCloudViaCloudBaseCli(fns, options = {}) {
             { displayCommandLine: `tcb service list --service-path ${WECHAT_AUDIT_CALLBACK_PATH} --json`, silentOutput: true }
           )
           if (!result.ok) throw new Error(`HTTP access readback failed: ${result.reason}`)
-          return result.output
+          return result.stdout
         }
         await ensureWechatAuditHttpAccess({
           readAccess,
@@ -616,7 +616,7 @@ async function deployCloudViaCloudBaseCli(fns, options = {}) {
           )
           if (!access.ok) return access
           try {
-            assertWechatAuditHttpAccess(access.output)
+            assertWechatAuditHttpAccess(access.stdout)
           } catch (error) {
             return { ok: false, reason: error.message }
           }

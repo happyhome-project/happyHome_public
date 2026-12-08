@@ -806,6 +806,18 @@ function controllableProcess(pid) {
   return child
 }
 
+test('abortable shell capture keeps stdout and stderr separate and retains combined output', async () => {
+  const child = controllableProcess(100)
+  const capture = runAbortableShellCapture('fake command', { silentOutput: true }, { spawn: () => child })
+  const json = '{"data":[]}\n'
+  const warning = 'Warning: the service list command is deprecated.\n'
+  child.stderr.write(warning)
+  child.stdout.write(json)
+  child.emit('close', 0)
+
+  assert.deepEqual(await capture, { ok: true, reason: 'ok', stdout: json, stderr: warning, output: json + warning })
+})
+
 test('abortable Windows capture waits for child close after successful taskkill', async () => {
   const child = controllableProcess(101)
   const killer = controllableProcess(202)
