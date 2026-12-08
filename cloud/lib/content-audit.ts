@@ -7,6 +7,13 @@ import { parseStringPromise } from 'xml2js'
 import * as db from './db'
 import * as storage from './storage'
 import { postWxJson } from './wx-openapi'
+import {
+  isTencentCiAudioJobId,
+  parseTencentCiCloudObjectKey,
+  parseTencentCiImageAuditResponse,
+  parseTencentCiAudioJobCreated,
+  parseTencentCiAudioJobStatus,
+} from './tencent-ci-audio-cover'
 import { schedulePostRagSyncInTransaction } from './post-rag-sync'
 import {
   prepareArchivePostTopicReconciliation,
@@ -78,6 +85,7 @@ interface AuditSubmitResult {
 type CiMethod = 'GET' | 'POST'
 type CiCredentials = { secretId: string; secretKey: string; sessionToken?: string }
 const CI_VIDEO_AUDIT_PATH = '/video/auditing'
+const CI_AUDIO_AUDIT_PATH = '/audio/auditing'
 const CI_VIDEO_JOB_ID = /^[a-z0-9_-]{8,128}$/i
 const CI_REQUEST_TIMEOUT_MS = 8000
 const CI_RESPONSE_MAX_BYTES = 8 * 1024 * 1024
@@ -702,7 +710,7 @@ export function withCiRuntimeContext<T>(context: unknown, run: () => T): T {
   return ciRuntimeCredentials.run(credentials, run)
 }
 
-function ciVideoRuntimeConfig() {
+function ciAuditRuntimeConfig() {
   const bucket = String(process.env.TENCENT_CI_BUCKET || '').trim()
   const region = String(process.env.TENCENT_CI_REGION || '').trim()
   const { secretId, secretKey, sessionToken } = ciRuntimeCredentials.getStore() || {
@@ -710,10 +718,27 @@ function ciVideoRuntimeConfig() {
     secretKey: String(process.env.TENCENTCLOUD_SECRETKEY || '').trim(),
     sessionToken: String(process.env.TENCENTCLOUD_SESSIONTOKEN || '').trim(),
   }
+  const envId = String(process.env.TENCENT_CI_ENV_ID || '').trim()
+  const ready = Boolean(bucket && region && secretId && secretKey && sessionToken)
   return {
-    bucket, region, secretId, secretKey, sessionToken,
-    enabled: process.env.TENCENT_CI_VIDEO_ENABLED === '1' && Boolean(bucket && region && secretId && secretKey && sessionToken),
+    bucket, region, secretId, secretKey, sessionToken, envId,
+    videoEnabled: process.env.TENCENT_CI_VIDEO_ENABLED === '1' && ready,
+    audioCoverEnabled: process.env.TENCENT_CI_AUDIO_COVER_ENABLED === '1',
+    audioCoverReady: ready && Boolean(envId),
   }
+}
+
+function isCiAudioOrCover(target: AuditTarget): target is AuditTarget & { type: 'audio' | 'image'; fileID: string } {
+  const directory = target.fileID?.match(/^cloud:\/\/[^/]+\/posts\/([^/]+)\//)?.[1]
+  return target.type === 'audio'
+    ? directory === 'member-audios-finalized'
+    : target.type === 'image' && (directory === 'member-audio-covers-finalized' || directory === 'member-video-covers-finalized')
+}
+
+function usesCiTimer(target: AuditTarget, source: 'user' | 'admin'): boolean {
+  if (source !== 'user' || target.forceManual) return false
+  const cfg = ciAuditRuntimeConfig()
+  return target.type === 'video' ? cfg.videoEnabled : cfg.audioCoverEnabled && isCiAudioOrCover(target)
 }
 
 function xmlEscape(value: string): string {
@@ -728,13 +753,19 @@ function hmacSha1Hex(key: string | Buffer, value: string) {
   return crypto.createHmac('sha1', key).update(value).digest('hex')
 }
 
-export function buildCiHttpString(method: CiMethod, pathname: string, headers: Record<string, string>): string {
+function ciQueryString(query: Record<string, string>) {
+  return Object.keys(query).sort().map(key => `${key}=${encodeURIComponent(query[key])}`).join('&')
+}
+
+export function buildCiHttpString(
+  method: CiMethod, pathname: string, headers: Record<string, string>, query: Record<string, string> = {},
+): string {
   const headerPairs = Object.entries(headers)
     .map(([key, value]) => [key.toLowerCase(), value] as const)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
     .join('&')
-  return `${method.toLowerCase()}\n${pathname}\n\n${headerPairs}\n`
+  return `${method.toLowerCase()}\n${pathname}\n${ciQueryString(query)}\n${headerPairs}\n`
 }
 
 function detectTypeForTencentCi(type: AuditTargetType): string | null {
@@ -764,11 +795,13 @@ function buildLegacyTencentCiAuditRequestBody(type: AuditTargetType, inputXml: s
   return `<Request><Input>${normalizedInputXml}</Input><Conf>${confXml}</Conf></Request>`
 }
 
-function ciAuthorization(method: CiMethod, pathname: string, headers: Record<string, string>, credentials: CiCredentials): string {
+function ciAuthorization(
+  method: CiMethod, pathname: string, headers: Record<string, string>, credentials: CiCredentials, query: Record<string, string>,
+): string {
   const start = Math.floor(Date.now() / 1000)
   const end = start + 900
   const time = `${start};${end}`
-  const httpString = buildCiHttpString(method, pathname, headers)
+  const httpString = buildCiHttpString(method, pathname, headers, query)
   const signKey = hmacSha1Hex(credentials.secretKey, time)
   const stringToSign = `sha1\n${time}\n${sha1Hex(httpString)}\n`
   const signature = hmacSha1Hex(signKey, stringToSign)
@@ -778,22 +811,26 @@ function ciAuthorization(method: CiMethod, pathname: string, headers: Record<str
     `q-sign-time=${time}`,
     `q-key-time=${time}`,
     `q-header-list=${Object.keys(headers).sort().join(';')}`,
-    'q-url-param-list=',
+    `q-url-param-list=${Object.keys(query).sort().join(';')}`,
     `q-signature=${signature}`,
   ].join('&')
 }
 
-function requestCiXml(method: CiMethod, host: string, pathname: string, credentials: CiCredentials, body?: string): Promise<{ statusCode: number; body: string }> {
+function requestCiXml(
+  method: CiMethod, host: string, pathname: string, credentials: CiCredentials, body?: string,
+  query: Record<string, string> = {},
+): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
     const signedHeaders: Record<string, string> = { host }
     if (credentials.sessionToken) signedHeaders['x-cos-security-token'] = credentials.sessionToken
+    const queryString = ciQueryString(query)
     const req = https.request({
       hostname: host,
-      path: pathname,
+      path: queryString ? `${pathname}?${queryString}` : pathname,
       method,
       headers: {
         ...signedHeaders,
-        Authorization: ciAuthorization(method, pathname, signedHeaders, credentials),
+        Authorization: ciAuthorization(method, pathname, signedHeaders, credentials, query),
         ...(body === undefined ? {} : {
           'Content-Type': 'application/xml',
           'Content-Length': Buffer.byteLength(body),
@@ -875,8 +912,10 @@ export function parseTencentCiAuditResponse(type: AuditTargetType, body: string)
 
 async function submitTencentTarget(target: AuditTarget, source: 'user' | 'admin'): Promise<AuditSubmitResult> {
   const userVideo = target.type === 'video' && source === 'user'
-  const cfg = userVideo ? ciVideoRuntimeConfig() : ciConfig()
-  if (!cfg.enabled) {
+  const runtime = ciAuditRuntimeConfig()
+  const legacy = ciConfig()
+  const cfg = userVideo ? runtime : legacy
+  if (!(userVideo ? runtime.videoEnabled : legacy.enabled)) {
     return { status: 'review', provider: 'manual', reason: 'Tencent CI audit is not configured' }
   }
   try {
@@ -910,9 +949,44 @@ async function submitTencentTarget(target: AuditTarget, source: 'user' | 'admin'
   }
 }
 
+async function submitCiAudioOrCover(
+  target: AuditTarget & { type: 'audio' | 'image'; fileID: string }, cfg: ReturnType<typeof ciAuditRuntimeConfig>,
+): Promise<AuditSubmitResult> {
+  const provider = 'tencent_ci'
+  const raw = { source: target.type === 'audio' ? 'tencent_ci_audio' : 'tencent_ci_cover' }
+  try {
+    if (!cfg.audioCoverReady) throw new Error('Tencent CI audio and cover credentials are unavailable')
+    const object = parseTencentCiCloudObjectKey(target.fileID, cfg.envId, cfg.bucket)
+    if (target.type === 'image') {
+      const query: Record<string, string> = {
+        'ci-process': 'sensitive-content-recognition',
+        'large-image-detect': '1',
+      }
+      const bizType = String(process.env.TENCENT_CI_IMAGE_BIZ_TYPE || '').trim()
+      if (bizType) query['biz-type'] = bizType
+      const host = `${cfg.bucket}.cos.${cfg.region}.myqcloud.com`
+      const response = await requestCiXml('GET', host, `/${object}`, cfg, undefined, query)
+      if (response.statusCode !== 200) throw new Error('Tencent CI cover request failed')
+      return { ...await parseTencentCiImageAuditResponse(response.body, object), provider, raw }
+    }
+
+    const bizType = String(process.env.TENCENT_CI_AUDIO_BIZ_TYPE || '').trim()
+    const policy = bizType ? `<BizType>${xmlEscape(bizType)}</BizType>` : ''
+    const body = `<Request><Input><Object>${xmlEscape(object)}</Object></Input><Conf>${policy}</Conf></Request>`
+    const host = `${cfg.bucket}.ci.${cfg.region}.myqcloud.com`
+    const response = await requestCiXml('POST', host, CI_AUDIO_AUDIT_PATH, cfg, body)
+    if (response.statusCode !== 200) throw new Error('Tencent CI audio submission failed')
+    return { ...await parseTencentCiAudioJobCreated(response.body, object), status: 'pending', provider, raw }
+  } catch {
+    return { status: 'review', provider, reason: `Tencent CI ${target.type} audit unavailable`, raw }
+  }
+}
+
 async function submitTarget(target: AuditTarget, source: 'user' | 'admin', openid: string): Promise<AuditSubmitResult> {
   if (target.forceManual) return { status: 'review', provider: 'manual', reason: target.reason || 'manual review required' }
   if (source === 'user' && (target.type === 'text' || target.type === 'image' || target.type === 'audio')) {
+    const cfg = ciAuditRuntimeConfig()
+    if (cfg.audioCoverEnabled && isCiAudioOrCover(target)) return submitCiAudioOrCover(target, cfg)
     return submitWechatTarget(target, openid)
   }
   return submitTencentTarget(target, source)
@@ -942,7 +1016,7 @@ async function createAuditTask(params: {
   targetIndex: number
   target: AuditTarget
   result: AuditSubmitResult
-  reserveVideo?: boolean
+  reserveCiResult?: boolean
 }) {
   const now = nowIso()
   const taskData = {
@@ -961,7 +1035,7 @@ async function createAuditTask(params: {
     ...auditTaskResultData(params.result),
     createdAt: now,
     updatedAt: now,
-    ...(params.reserveVideo
+    ...(params.reserveCiResult
       ? { videoAuditCheckAt: new Date(Date.now() + CI_VIDEO_POLL_DELAY_MS).toISOString() }
       : {}),
   }
@@ -1001,10 +1075,10 @@ async function auditTargetsConcurrently(params: {
         targetIndex: index,
         target,
       }
-      if (params.source === 'user' && target.type === 'video' && !target.forceManual && ciVideoRuntimeConfig().enabled) {
+      if (usesCiTimer(target, params.source)) {
         // Persist the obligation to reconcile before sending the chargeable request.
         const taskId = await createAuditTask({
-          ...task, reserveVideo: true, result: { status: 'pending', provider: 'tencent_ci' },
+          ...task, reserveCiResult: true, result: { status: 'pending', provider: 'tencent_ci' },
         })
         const result = await submitTarget(target, params.source, params.authorId)
         await db.updateById(AUDIT_TASKS, taskId, {
@@ -1492,7 +1566,7 @@ export async function applyWechatMediaAuditResult(result: WechatMediaAuditResult
   return { success: true, matched: reconciledTasks.length, status: record.status, refreshed: pairs.length }
 }
 
-async function reconcileTencentCiVideoTask(task: ContentAuditTask, cfg: ReturnType<typeof ciVideoRuntimeConfig>, now: number) {
+async function reconcileTencentCiTask(task: ContentAuditTask, cfg: ReturnType<typeof ciAuditRuntimeConfig>, now: number) {
   const nextCheck = new Date(now + CI_VIDEO_POLL_DELAY_MS).toISOString()
   const claimed = await db.runTransaction(async transaction => {
     const current = await db.transactionGetByIdOrNull<ContentAuditTask>(transaction, AUDIT_TASKS, task._id)
@@ -1514,23 +1588,33 @@ async function reconcileTencentCiVideoTask(task: ContentAuditTask, cfg: ReturnTy
 
   if (claimed.status === 'pending') {
     let result: AuditSubmitResult | undefined
-    if (!jobId) {
+    if (!jobId || claimed.targetType === 'image') {
       // An interrupted submission can have been charged. Keep it for review without sending again.
-      result = { status: 'review', provider: 'tencent_ci', reason: 'Tencent CI video submission receipt unavailable' }
+      result = { status: 'review', provider: 'tencent_ci', reason: `Tencent CI ${claimed.targetType} submission receipt unavailable` }
     } else {
       try {
-        if (!CI_VIDEO_JOB_ID.test(jobId)) throw new Error('Invalid stored video job')
+        const audio = claimed.targetType === 'audio'
+        if (!(audio ? isTencentCiAudioJobId(jobId) : CI_VIDEO_JOB_ID.test(jobId))) {
+          throw new Error('Invalid stored Tencent CI job')
+        }
+        const path = audio ? CI_AUDIO_AUDIT_PATH : CI_VIDEO_AUDIT_PATH
         const host = `${cfg.bucket}.ci.${cfg.region}.myqcloud.com`
-        const response = await requestCiXml('GET', host, `${CI_VIDEO_AUDIT_PATH}/${jobId}`, cfg)
+        const response = await requestCiXml('GET', host, `${path}/${jobId}`, cfg)
         if (response.statusCode !== 200) throw new Error(`Tencent CI query HTTP ${response.statusCode}`)
-        result = await parseTencentCiVideoJob(response.body, jobId)
+        if (audio) {
+          const object = parseTencentCiCloudObjectKey(claimed.targetRef, cfg.envId, cfg.bucket)
+          const decision = await parseTencentCiAudioJobStatus(response.body, jobId, object)
+          result = { ...decision, provider: 'tencent_ci', jobId, raw: { source: 'tencent_ci_audio' } }
+        } else {
+          result = await parseTencentCiVideoJob(response.body, jobId)
+        }
       } catch {
         // A transient transport or provider error leaves the next scheduled check armed.
       }
     }
     if (!result || result.status === 'pending') {
       if (now - Date.parse(claimed.createdAt) < CI_VIDEO_REVIEW_AFTER_MS) return result ? 'pending' : 'retry'
-      result = { status: 'review', provider: 'tencent_ci', reason: 'Tencent CI video result timed out' }
+      result = { status: 'review', provider: 'tencent_ci', reason: `Tencent CI ${claimed.targetType} result timed out` }
     }
     await db.updateById(AUDIT_TASKS, task._id, {
       status: result.status,
@@ -1554,13 +1638,18 @@ export async function runTencentCiVideoTimer(event: any) {
   if (event?.Type !== 'Timer' || event?.TriggerName !== CI_VIDEO_TIMER_NAME
     || expected.length < 32 || actual.length !== Buffer.byteLength(expected)
     || !crypto.timingSafeEqual(actual, Buffer.from(expected))) throw new Error('Unauthorized video audit timer')
-  const cfg = ciVideoRuntimeConfig()
-  if (!cfg.enabled) return { disabled: true }
+  const cfg = ciAuditRuntimeConfig()
+  const types: AuditTargetType[] = []
+  if (cfg.videoEnabled) types.push('video')
+  if (cfg.audioCoverEnabled && cfg.audioCoverReady) types.push('audio', 'image')
+  if (!types.length) return { disabled: true }
   const now = Date.now()
-  const tasks = await db.queryBefore(
-    AUDIT_TASKS, { provider: 'tencent_ci', targetType: 'video' }, 'videoAuditCheckAt', new Date(now).toISOString(), CI_VIDEO_POLL_BATCH_SIZE,
-  ) as ContentAuditTask[]
-  const results = await Promise.allSettled(tasks.map(task => reconcileTencentCiVideoTask(task, cfg, now)))
+  const cutoff = new Date(now).toISOString()
+  // Each target type gets a bounded batch using the existing compound index.
+  const batches = await Promise.all(types.map(async targetType => await db.queryBefore(
+    AUDIT_TASKS, { provider: 'tencent_ci', targetType }, 'videoAuditCheckAt', cutoff, CI_VIDEO_POLL_BATCH_SIZE,
+  ) as ContentAuditTask[]))
+  const results = await Promise.allSettled(batches.flat().map(task => reconcileTencentCiTask(task, cfg, now)))
   const summary = { reconciled: 0, pending: 0, skipped: 0, retry: 0 }
   for (const result of results) {
     if (result.status === 'fulfilled') summary[result.value] += 1

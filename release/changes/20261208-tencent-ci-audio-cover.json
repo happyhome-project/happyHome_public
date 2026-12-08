@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "changeId": "tencent-ci-audio-cover",
+  "actions": ["ensure-indexes"],
+  "cloudTargets": ["post"],
+  "migrations": [],
+  "smokeSuites": [],
+  "releaseImpact": {
+    "cloudFunctions": "Deploy post with scoped Tencent CI audit for member archive audio and finalized audio and video covers.",
+    "miniprogram": "Verify a new covered audio and video both pass and are visible in ordinary member archive lists and details.",
+    "environmentVariables": [
+      "Use HH_RELEASE_CONFIGURE_MEDIA_AUDIT=tencent-audio-cover when publishing an authorized release that includes post.",
+      "The guarded operation sets TENCENT_CI_AUDIO_COVER_ENABLED, TENCENT_CI_ENV_ID, CI bucket and region, and the shared CI timer token. Select tencent-video separately to activate video submission."
+    ],
+    "databaseMigrations": ["Reuse the existing content_audit_tasks provider, targetType and videoAuditCheckAt index."]
+  }
+}

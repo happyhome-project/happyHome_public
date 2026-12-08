@@ -5,7 +5,8 @@ import { reconcileOwnedScfTimer } from './scf-owned-timer.mjs'
 const TIMER_NAME = 'post-ci-video-audit-every-minute'
 const TIMER_CRON = '0 * * * * * *'
 
-export async function configureTencentVideoAudit(options) {
+export async function configureTencentMediaAudit({ enableVideo = false, enableAudioCover = false, ...options } = {}) {
+  if (enableVideo !== true && enableAudioCover !== true) throw new Error('Select a Tencent CI media audit activation')
   const fn = await openReleaseScfFunction({ ...options, functionName: 'post' })
   const { detail, env } = await fn.readActive()
   if (detail.Role !== 'TCB_QcsRole') throw new Error('The post function must use the existing CloudBase runtime role for CI')
@@ -32,7 +33,8 @@ export async function configureTencentVideoAudit(options) {
     TENCENT_CI_BUCKET: storage.Bucket,
     TENCENT_CI_REGION: storage.Region,
     TENCENT_CI_VIDEO_TIMER_TOKEN: timerToken,
-    TENCENT_CI_VIDEO_ENABLED: '1',
+    ...(enableVideo === true ? { TENCENT_CI_VIDEO_ENABLED: '1' } : {}),
+    ...(enableAudioCover === true ? { TENCENT_CI_AUDIO_COVER_ENABLED: '1', TENCENT_CI_ENV_ID: options.envId } : {}),
   })
   return { changed: config.changed || timer.changed, timer: TIMER_NAME }
 }

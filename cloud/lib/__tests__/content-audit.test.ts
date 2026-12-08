@@ -314,9 +314,11 @@ test('member video cannot incur a provider charge before the reconciliation task
   }
 })
 
-test('timer rejects a spoofed trigger and only polls the recorded job with runtime credentials', async () => {
+test.each(['video', 'audio'])('timer rejects a spoofed trigger and only polls the recorded %s job with runtime credentials', async (targetType) => {
   const token = 'video-test-token'.repeat(3)
-  const jobId = 'av123456789'
+  const audio = targetType === 'audio'
+  const jobId = audio ? 'sa' + 'a'.repeat(32) : 'av123456789'
+  const object = 'posts/member-audios-finalized/scope/fixture.mp3'
   const content = { title: 'video under audit' }
   const digest = computeContentRevisionDigest(content as any)
   const post = {
@@ -324,17 +326,19 @@ test('timer rejects a spoofed trigger and only polls the recorded job with runti
     contentRevisionDigest: digest, auditStatus: 'pending', auditReason: 'media audit is pending',
   }
   const task = {
-    _id: 'video-task', postId: post._id, provider: 'tencent_ci', targetType: 'video', targetIndex: 0,
+    _id: 'media-task', postId: post._id, provider: 'tencent_ci', targetType, targetIndex: 0,
+    targetRef: 'cloud://test-env.video-fixture-12345/' + object,
     contentSlot: 'content', contentRevision: post.contentRevision, contentDigest: digest, expectedTargetCount: 1,
     status: 'pending', jobId, videoAuditCheckAt: '2026-01-01T00:00:00.000Z', createdAt: new Date().toISOString(),
   }
   const environment = jest.replaceProperty(process, 'env', {
     ...process.env, TENCENT_CI_BUCKET: 'video-fixture-12345', TENCENT_CI_REGION: 'ap-shanghai',
-    TENCENT_CI_VIDEO_ENABLED: '1', TENCENT_CI_VIDEO_TIMER_TOKEN: token,
+    TENCENT_CI_VIDEO_ENABLED: audio ? '0' : '1', TENCENT_CI_VIDEO_TIMER_TOKEN: token,
+    TENCENT_CI_AUDIO_COVER_ENABLED: audio ? '1' : '0', TENCENT_CI_ENV_ID: 'test-env',
   })
   const send = jest.spyOn(https, 'request').mockImplementation((options: any, onResponse: any) => {
     expect(options.method).toBe('GET')
-    expect(options.path).toBe('/video/auditing/' + jobId)
+    expect(options.path).toBe('/' + targetType + '/auditing/' + jobId)
     expect(options.headers['x-cos-security-token']).toBe('test-session')
     expect(options.headers.Authorization).toContain('q-ak=test-runtime-id')
     const req = new EventEmitter()
@@ -342,14 +346,14 @@ test('timer rejects a spoofed trigger and only polls the recorded job with runti
       end() {
         const response = Object.assign(new EventEmitter(), { statusCode: 200 })
         onResponse(response)
-        response.emit('data', Buffer.from(`<Response><JobsDetail><JobId>${jobId}</JobId><State>Success</State><Result>0</Result></JobsDetail></Response>`))
+        response.emit('data', Buffer.from(`<Response><JobsDetail><JobId>${jobId}</JobId><Object>${object}</Object><State>Success</State><Result>0</Result></JobsDetail></Response>`))
         response.emit('end')
         req.emit('close')
       },
     })
     return req as any
   })
-  ;(db.queryBefore as jest.Mock).mockResolvedValue([task])
+  ;(db.queryBefore as jest.Mock).mockImplementation(async (_collection, filter) => filter.targetType === targetType ? [task] : [])
   ;(db.transactionGetByIdOrNull as jest.Mock).mockImplementation(async (_transaction, collection) => collection === 'posts' ? post : task)
   ;(db.getById as jest.Mock).mockResolvedValue(post)
   ;(db.getByIdOrNull as jest.Mock).mockResolvedValue(post)
@@ -370,6 +374,69 @@ test('timer rejects a spoofed trigger and only polls the recorded job with runti
   } finally {
     send.mockRestore()
     environment.restore()
+  }
+})
+
+test('covered member audio sends signed COS objects to CI and waits for the audio decision', async () => {
+  const bucket = 'audit-fixture-12345'
+  const envId = 'test-env'
+  const audioKey = 'posts/member-audios-finalized/scope/fixture.mp3'
+  const coverKey = 'posts/member-audio-covers-finalized/scope/cover.jpg'
+  const fileID = (key: string) => `cloud://${envId}.${bucket}/${key}`
+  const audioJob = 'sa' + 'a'.repeat(32)
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env, TENCENT_CI_AUDIO_COVER_ENABLED: '1', TENCENT_CI_ENV_ID: envId,
+    TENCENT_CI_BUCKET: bucket, TENCENT_CI_REGION: 'ap-shanghai',
+  })
+  const send = jest.spyOn(https, 'request').mockImplementation((options: any, onResponse: any) => {
+    expect(options.headers['x-cos-security-token']).toBe('fixture-session-token')
+    const audio = options.method === 'POST'
+    const request = new EventEmitter()
+    Object.assign(request, {
+      end(body?: string) {
+        if (audio) {
+          expect(options.hostname).toBe(bucket + '.ci.ap-shanghai.myqcloud.com')
+          expect(options.path).toBe('/audio/auditing')
+          expect(body).toContain(`<Object>${audioKey}</Object>`)
+        } else {
+          expect(options.hostname).toBe(bucket + '.cos.ap-shanghai.myqcloud.com')
+          expect(options.path).toBe(`/${coverKey}?ci-process=sensitive-content-recognition&large-image-detect=1`)
+          expect(options.headers.Authorization).toContain('q-url-param-list=ci-process;large-image-detect')
+        }
+        const response = Object.assign(new EventEmitter(), { statusCode: 200 })
+        onResponse(response)
+        const xml = audio
+          ? `<Response><JobsDetail><JobId>${audioJob}</JobId><Object>${audioKey}</Object><State>Submitted</State></JobsDetail></Response>`
+          : '<RecognitionResult><JobId>cover-job</JobId><Result>0</Result></RecognitionResult>'
+        response.emit('data', Buffer.from(xml))
+        response.emit('end')
+        request.emit('close')
+      },
+    })
+    return request as any
+  })
+  ;(db.create as jest.Mock).mockResolvedValueOnce('audio-task').mockResolvedValueOnce('cover-task')
+  try {
+    await expect(withCiRuntimeContext({
+      TENCENTCLOUD_SECRETID: 'fixture-secret-id', TENCENTCLOUD_SECRETKEY: 'fixture-secret-key',
+      TENCENTCLOUD_SESSIONTOKEN: 'fixture-session-token',
+    }, () => auditPostContent({
+      postId: 'audio-post', communityId: 'test-community', sectionId: 'test-section',
+      authorId: 'test-user', source: 'user', contentRevision: 'new-revision',
+      section: { widgets: [{ widgetId: 'audios', type: 'audio_group' }] } as any,
+      content: { audios: [{ fileID: fileID(audioKey), cover: fileID(coverKey) }] } as any,
+    }))).resolves.toMatchObject({ status: 'pending' })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(postWxJson).not.toHaveBeenCalled()
+    expect(db.updateById).toHaveBeenCalledWith('content_audit_tasks', 'audio-task', expect.objectContaining({
+      provider: 'tencent_ci', status: 'pending', jobId: audioJob,
+    }))
+    expect(db.updateById).toHaveBeenCalledWith('content_audit_tasks', 'cover-task', expect.objectContaining({
+      provider: 'tencent_ci', status: 'pass', jobId: 'cover-job',
+    }))
+  } finally {
+    send.mockRestore()
+    env.restore()
   }
 })
 

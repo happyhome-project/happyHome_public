@@ -75,7 +75,7 @@ import {
   cloudBaseDeployArgs,
   ensureWechatAuditHttpAccess,
 } from './lib/cloudbase-http-function.mjs'
-import { configureTencentVideoAudit } from './lib/tencent-video-audit-config.mjs'
+import { configureTencentMediaAudit } from './lib/tencent-video-audit-config.mjs'
 import { configureWechatAuditCallback, readWechatAuditCallbackEnv, verifyWechatAuditCallback } from './lib/wechat-audit-callback-config.mjs'
 import { configureWechatAuditDirectPush, createWechatAuditPushClient, WECHAT_AUDIT_EVENT_FUNCTION } from './lib/wechat-audit-direct-config.mjs'
 import { abortableDelay, runAbortableShellCapture } from './lib/abortable-process.mjs'
@@ -1550,10 +1550,11 @@ async function runFormalRelease(options = {}) {
   releaseContext.cloudFunctions = formalPlan.targets.cloud.functions || []
   const mediaAuditConfiguration = new Set(String(process.env.HH_RELEASE_CONFIGURE_MEDIA_AUDIT || '').split(',').filter(Boolean))
   const mediaAuditFunctions = [
-    ['tencent-video', 'post'], ['wechat', WECHAT_AUDIT_CALLBACK], ['wechat-direct', WECHAT_AUDIT_EVENT_FUNCTION],
+    ['tencent-video', 'post'], ['tencent-audio-cover', 'post'],
+    ['wechat', WECHAT_AUDIT_CALLBACK], ['wechat-direct', WECHAT_AUDIT_EVENT_FUNCTION],
   ]
   if ([...mediaAuditConfiguration].some((provider) => !mediaAuditFunctions.some(([name]) => provider === name))) {
-    throw new Error('HH_RELEASE_CONFIGURE_MEDIA_AUDIT accepts tencent-video, wechat and wechat-direct')
+    throw new Error('HH_RELEASE_CONFIGURE_MEDIA_AUDIT accepts tencent-video, tencent-audio-cover, wechat and wechat-direct')
   }
   if (mediaAuditConfiguration.has('wechat') && mediaAuditConfiguration.has('wechat-direct')) {
     throw new Error('Select one WeChat media audit delivery mode')
@@ -1908,11 +1909,17 @@ async function runFormalRelease(options = {}) {
                   },
                 })
               }
-              if (mediaAuditConfiguration.has('tencent-video')) {
-                result.tencentVideo = await configureTencentVideoAudit({
+              const enableVideo = mediaAuditConfiguration.has('tencent-video')
+              const enableAudioCover = mediaAuditConfiguration.has('tencent-audio-cover')
+              if (enableVideo || enableAudioCover) {
+                const tencentCi = await configureTencentMediaAudit({
                   envId: releaseContext.envId,
-                  beforeUpdate: async (action) => await revalidateFormalMutation(`tencent-video-audit:${action}`),
+                  enableVideo,
+                  enableAudioCover,
+                  beforeUpdate: async (action) => await revalidateFormalMutation(`tencent-ci-audit:${action}`),
                 })
+                if (enableVideo) result.tencentVideo = tencentCi
+                if (enableAudioCover) result.tencentAudioCover = tencentCi
               }
               await releaseGuard.recordStage('media-audit-configuration', { evidence: result })
               return { result }
