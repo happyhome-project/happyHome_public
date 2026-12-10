@@ -74,10 +74,9 @@ export async function reconcileArchivePostTopicsInTransaction(
   for (const { topicKey, displayName } of prepared.references) {
     const topicId = archiveTopicId(post.communityId, topicKey)
     const linkId = archivePostTopicId(post._id, topicKey)
-    const [existing, existingLink] = await Promise.all([
-      db.transactionGetByIdOrNull<any>(transaction, 'archive_topics', topicId),
-      db.transactionGetByIdOrNull<any>(transaction, 'archive_post_topics', linkId),
-    ])
+    // CloudBase returns TransactionBusy for overlapping reads in one transaction.
+    const existing = await db.transactionGetByIdOrNull<any>(transaction, 'archive_topics', topicId)
+    const existingLink = await db.transactionGetByIdOrNull<any>(transaction, 'archive_post_topics', linkId)
     const reactivating = existing?.status === 'deleted'
     const { _id: _existingId, deletedAt: _deletedAt, deletedByAccountId: _deletedBy, ...existingData } = existing || {}
     const origins = Array.from(new Set([...(existing?.origins || []), 'organic']))
