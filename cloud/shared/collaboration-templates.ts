@@ -1,5 +1,7 @@
 import {
   ACTIVITY_INVITE_SECTION_NAME,
+  ACTIVITY_INVITE_WIDGET_IDS,
+  activityEndWidget,
   ACTIVITY_INVITE_SYSTEM_KEY,
   buildActivityInviteSectionWidgets,
 } from './activity-invite'
@@ -136,19 +138,25 @@ export function buildInitialCollaborationTemplates(): CollaborationTemplate[] {
 }
 
 export function normalizeCollaborationTemplate(template: CollaborationTemplate): CollaborationTemplate {
+  const systemKey = String(template.systemKey || '').trim()
+  const widgets = [...(template.widgets || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+  // Existing global templates predate the optional end time.
+  if (systemKey === ACTIVITY_INVITE_SYSTEM_KEY) {
+    const start = widgets.findIndex(w => w.widgetId === ACTIVITY_INVITE_WIDGET_IDS.startsAt)
+    if (start >= 0 && !widgets.some(w => w.widgetId === ACTIVITY_INVITE_WIDGET_IDS.endsAt || w.fieldKey === 'endsAt')) {
+      widgets.splice(start + 1, 0, activityEndWidget(start + 1))
+    }
+  }
   return {
     ...template,
-    systemKey: String(template.systemKey || '').trim(),
+    systemKey,
     name: String(template.name || '').trim(),
     icon: String(template.icon || '').trim(),
     order: Number.isFinite(Number(template.order)) ? Number(template.order) : 0,
     status: template.status === 'disabled' ? 'disabled' : 'active',
     enableComment: template.enableComment !== false,
     enableLike: template.enableLike !== false,
-    widgets: (template.widgets || [])
-      .map((widget) => ({ ...widget }))
-      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
-      .map((widget, order) => ({ ...widget, order })),
+    widgets: widgets.map((widget, order) => ({ ...widget, order })),
   }
 }
 

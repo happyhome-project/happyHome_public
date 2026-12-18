@@ -1,5 +1,6 @@
 import * as db from './db'
 import { ensureBackgroundFetchToken } from './background-fetch-token'
+import { homeExpiryTime } from '../shared/collaboration-expiry'
 import { isPostVisibleToMembers } from './content-audit'
 import { getActivePublicCommunity, getDefaultPublicCommunityId, getPublicReadCommunityIds } from './public-community'
 import { normalizeSectionTemplates } from '../shared/section-templates'
@@ -329,6 +330,7 @@ export async function buildHomeFeed(
 
   const slicedBySection: Record<string, any[]> = {}
   const slicedByCollaborationTemplate: Record<string, any[]> = {}
+  const now = Date.now()
   const postsStartedAt = Date.now()
   await Promise.all([
     ...sections.map(async (section) => {
@@ -361,6 +363,7 @@ export async function buildHomeFeed(
           post.communityId === normalizedCommunityId
           && post.area === 'collaboration'
           && post.collaborationTemplateId === template._id
+          && homeExpiryTime(template.systemKey, post) > now
         ))
         .filter(isPostVisibleToMembers)
         .slice()

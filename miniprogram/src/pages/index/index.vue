@@ -383,7 +383,7 @@
 <script setup lang="ts">
 import '../../utils/home-entry-probe'
 import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { onLoad, onPageScroll, onPullDownRefresh, onReady, onShareAppMessage, onShow } from '@dcloudio/uni-app'
+import { onHide, onLoad, onPageScroll, onPullDownRefresh, onReady, onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { useCommunityStore } from '../../store/community'
 import { useUserStore } from '../../store/user'
 import { memberApi, postApi } from '../../api/cloud'
@@ -437,6 +437,7 @@ import {
   savePendingShareCommunity,
 } from '../../utils/community-share'
 import { createPerformanceRequestId } from '../../utils/performance-trace'
+import { useHomeLivePosts } from '../../utils/home-live-posts'
 import type { HomeSnapshot } from '../../../../cloud/shared/types'
 
 markClientDiagnosticStage('home.module.dependencies.ready')
@@ -613,11 +614,14 @@ interface LiveItem {
   isPinned?: boolean
   isFeatured?: boolean
 }
+const liveVisible = ref(false)
+onHide(() => { liveVisible.value = false })
+const livePosts = useHomeLivePosts(collaborationTemplates, collaborationPostsByTemplate, liveVisible)
 const liveItems = computed<LiveItem[]>(() => {
   const items: LiveItem[] = []
   for (const template of collaborationTemplates.value) {
     const section = asCollaborationSection(template, communityStore.currentCommunityId)
-    const posts = collaborationPostsByTemplate.value[template._id] ?? []
+    const posts = livePosts.value[template._id] ?? []
     for (const post of posts) {
       reportMissingHomeTitle(post, section, 'home.live')
       items.push({
@@ -2008,6 +2012,7 @@ onUnmounted(() => {
 // 返回首页时保留同社区的现有帖子和滚动位置，在后台刷新完成后再原子替换。
 // 首次进入或社区切换没有可复用内容，仍使用骨架屏表达冷加载状态。
 onShow(() => {
+  liveVisible.value = true
   markClientDiagnosticStage('home.onShow')
   updateHomeMenuSafeArea()
   startHomeDiagnosticWatchdog()
