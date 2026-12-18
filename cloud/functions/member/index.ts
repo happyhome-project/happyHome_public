@@ -12,7 +12,7 @@ import {
   type ApprovalNotificationEventType,
   type SubscriptionStatus,
 } from '../../lib/approval-notifications'
-import type { Community, CommunityMember } from '../../shared/types'
+import type { Community, CommunityMember, User } from '../../shared/types'
 import {
   MEMBER_STATE_COLLECTION,
   membershipStateId,
@@ -204,7 +204,21 @@ export async function handlePendingList(params: { communityId: string }, openid:
     communityId: params.communityId,
     status: 'pending',
   })
-  return { members }
+  const pending = members as CommunityMember[]
+  const ids = pending.map(member => member.userId).filter(Boolean)
+  if (!ids.length) return { members: pending }
+  const users = await db.getByIds('users', ids).catch(() => []) as User[]
+  const profiles = new Map(users.map(user => [user._id, user]))
+  return {
+    members: pending.map(member => {
+      const profile = profiles.get(member.userId)
+      return {
+        ...member,
+        nickName: profile?.nickName?.trim() || '',
+        avatarUrl: profile?.avatarUrl || '',
+      }
+    }),
+  }
 }
 
 // 查询当前用户在指定社区的成员状态（给前端判断是否需要引导加入）

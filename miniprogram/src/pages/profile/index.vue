@@ -389,9 +389,15 @@
       <view v-if="pendingMembers.length > 0" class="approval-group">
         <text class="approval-group-title">成员加入</text>
         <view v-for="member in pendingMembers" :key="member._id" class="approval-item">
+          <image
+            class="applicant-avatar"
+            mode="aspectFill"
+            :src="member.avatarUrl || '/static/ai-avatars/avatar-01.svg'"
+            @error="member.avatarUrl = ''"
+          />
           <view class="approval-main">
-            <text class="approval-name">{{ member.communityName || '社区成员申请' }}</text>
-            <text class="approval-meta">用户 {{ shortId(member.userId) }} · {{ formatDate(member.appliedAt) }}</text>
+            <text class="approval-name applicant-name">{{ member.nickName || ('用户 ' + shortId(member.userId)) }}</text>
+            <text class="approval-meta">{{ member.communityName || '社区成员申请' }} · {{ formatDate(member.appliedAt) }}</text>
           </view>
           <view class="approval-actions">
             <button
@@ -1682,6 +1688,17 @@ onShareAppMessage(() => {
   gap: $hh-space-md;
   padding: $hh-space-md 0;
   border-bottom: 1rpx solid $hh-color-divider;
+}
+.applicant-avatar {
+  width: 76rpx;
+  height: 76rpx;
+  flex-shrink: 0;
+  border-radius: $hh-radius-full;
+}
+.applicant-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .approval-main {
   flex: 1;
