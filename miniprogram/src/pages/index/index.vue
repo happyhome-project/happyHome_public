@@ -1,4 +1,8 @@
 <template>
+  <!-- #ifdef MP-WEIXIN -->
+  <scroll-view scroll-y enhanced :bounces="false" :show-scrollbar="false" style="height: 100vh"
+    :scroll-top="homeScrollTarget" @scroll="onHomeScroll">
+  <!-- #endif -->
   <view class="phone-inner">
     <view v-if="showHomeEntryLoading" class="home-entry-loading" @touchmove.stop.prevent>
       <view class="home-entry-loading-shell">
@@ -89,12 +93,10 @@
       </view>
     </view>
 
-    <view v-if="showHomePullRefreshHint" class="home-refresh-hint">
-      <view class="home-refresh-spinner" aria-hidden="true"></view>
-      <text>用力加载中...</text>
-    </view>
+    <view class="home-feed" @touchstart="startPull" @touchmove="movePull" @touchend="endPull" @touchcancel="cancelPull">
+      <PullRefreshHint :height="pullHeight" :refreshing="refreshing" label="用力加载中..." />
 
-    <view v-if="homeRefreshSlow || homeRefreshError" class="home-refresh-status">
+    <view v-if="!refreshing && (homeRefreshSlow || homeRefreshError)" class="home-refresh-status">
       <text>{{ homeRefreshError || '正在加载社区内容，请稍候' }}</text>
       <view v-if="homeRefreshError" class="home-refresh-retry" @tap="retryHomeRefresh">
         <text>重试</text>
@@ -370,23 +372,29 @@
     <view class="s1-foot-wrap">
       <text class="s1-foot">— {{ kind }} · 记忆在这里 —</text>
     </view>
+    </view>
     <CommunityShareImageCanvas
       :community-id="currentShareCommunityId"
       :community-name="communityName"
       :cover-image="communityStore.currentCommunity?.coverImage || ''"
       @update:image-url="shareImageUrl = $event"
     />
-    <AppTabBar current="home" />
   </view>
+  <!-- #ifdef MP-WEIXIN -->
+  </scroll-view>
+  <!-- #endif -->
+  <AppTabBar current="home" />
 </template>
 
 <script setup lang="ts">
 import '../../utils/home-entry-probe'
 import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { onHide, onLoad, onPageScroll, onPullDownRefresh, onReady, onShareAppMessage, onShow } from '@dcloudio/uni-app'
+import { onHide, onLoad, onPageScroll, onReady, onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { useCommunityStore } from '../../store/community'
 import { useUserStore } from '../../store/user'
 import { memberApi, postApi } from '../../api/cloud'
+import PullRefreshHint from '../../components/PullRefreshHint.vue'
+import { usePullRefresh } from '../../utils/use-pull-refresh'
 import AppTabBar from '../../components/AppTabBar.vue'
 import CommunityShareImageCanvas from '../../components/CommunityShareImageCanvas.vue'
 import { hideNativeTabBar } from '../../utils/app-tabbar'
@@ -479,7 +487,16 @@ type ArchiveFirstPageSnapshot = {
 const archiveFirstPageCache = new Map<string, ArchiveFirstPageSnapshot>()
 const homePageScrollTop = ref(0)
 const archivePreviewMinHeightPx = ref(0)
-const showHomePullRefreshHint = ref(false)
+const homeScrollTarget = ref(0)
+function onHomeScroll(event: { detail: { scrollTop: number } }) {
+  homePageScrollTop.value = Math.max(0, event.detail.scrollTop)
+}
+
+function scrollHomeViewport(top: number) {
+  // Re-arm the binding even when the previous programmatic target was identical.
+  homeScrollTarget.value = homePageScrollTop.value
+  void nextTick(() => { homeScrollTarget.value = top })
+}
 const homeMenuSafeRightInset = ref(0)
 let refreshingHome = false
 let archiveRequestEpoch = 0
@@ -497,7 +514,6 @@ const reportedMissingHomeTitle = new Set<string>()
 const HOME_REFRESH_AFTER_POST_KEY = 'home_refresh_after_post'
 const HOME_REFRESH_MARKER_TTL = 5 * 60 * 1000
 const HOME_TAB_RETAP_EVENT = 'happyhome:home-tab-retap'
-const HOME_PULL_REFRESH_HINT_MIN_MS = 480
 const GUIDE_AUTHOR_AVATAR_PALETTE = [
   ['#CFE8DE', '#7EC6A0'],
   ['#F6D7C3', '#D28A63'],
@@ -1158,7 +1174,12 @@ function getCurrentPageScrollTop() {
 
 function scrollHomeToTop() {
   try {
+    // #ifdef MP-WEIXIN
+    scrollHomeViewport(0)
+    // #endif
+    // #ifndef MP-WEIXIN
     uni.pageScrollTo({ scrollTop: 0, duration: 260 })
+    // #endif
     homePageScrollTop.value = 0
   } catch (error) {
     clientLog('warn', 'home.tab.retapped.scrollTop.fail', { error })
@@ -1176,7 +1197,12 @@ function restoreArchiveSwitchScroll(scrollTop: number) {
   const target = Math.max(0, Math.round(Number(scrollTop) || 0))
   const restore = () => {
     try {
+      // #ifdef MP-WEIXIN
+      scrollHomeViewport(target)
+      // #endif
+      // #ifndef MP-WEIXIN
       uni.pageScrollTo({ scrollTop: target, duration: 0 })
+      // #endif
       homePageScrollTop.value = target
     } catch (error) {
       clientLog('warn', 'home.archive.scroll.restore.fail', { target, error })
@@ -1736,11 +1762,6 @@ function clearHomeRefreshMarker() {
   } catch {}
 }
 
-function waitForHomeRefreshHint(ms: number) {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise<void>((resolve) => setTimeout(resolve, ms))
-}
-
 function queueRefreshWhenViewerChanged(requestedViewer: HomeRefreshViewer): boolean {
   const currentViewer = captureHomeRefreshViewer(userStore.isLoggedIn, userStore.openId)
   if (isSameHomeRefreshViewer(requestedViewer, currentViewer)) return false
@@ -2038,22 +2059,21 @@ onShow(() => {
   probeHomeRender('show')
 })
 
-onPullDownRefresh(async () => {
+const { pullHeight, refreshing, startPull, movePull, endPull, cancelPull } = usePullRefresh(
+  () => getCurrentPageScrollTop() <= 1 && !showHomeEntryLoading.value,
+  refreshFromPull,
+)
+onHide(cancelPull)
+
+async function refreshFromPull() {
   clientLog('info', 'home.pullDownRefresh', {})
-  showHomePullRefreshHint.value = true
-  const refreshStartedAt = Date.now()
   try {
-    await refreshHomeData({ force: true })
+    await refreshHomeData({ force: true, preserveArchive: true })
   } catch (error) {
     clientLog('error', 'home.pullDownRefresh.fail', { error })
     uni.showToast({ title: '刷新失败，请重试', icon: 'none' })
-  } finally {
-    const remaining = HOME_PULL_REFRESH_HINT_MIN_MS - (Date.now() - refreshStartedAt)
-    await waitForHomeRefreshHint(remaining)
-    showHomePullRefreshHint.value = false
-    uni.stopPullDownRefresh()
   }
-})
+}
 
 onShareAppMessage(() => {
   const communityId = currentShareCommunityId.value
@@ -2520,8 +2540,7 @@ onShareAppMessage(() => {
 
 .group-section {
   margin: 0 0 34rpx;
-  padding: 20rpx 24rpx 0;
-  background: linear-gradient(180deg, var(--home-sticky-surface) 0, var(--hh-color-page) 96rpx);
+  padding: 0 24rpx;
 }
 
 .group-section-title {
@@ -2998,22 +3017,19 @@ onShareAppMessage(() => {
   --home-hero-title-edge: #ddf4f4;
   --home-hero-quote: #def4f4;
   --home-hero-highlight: radial-gradient(ellipse 270rpx 244rpx at 79% 59rpx, rgba(84, 211, 160, 0.212) 0%, rgba(84, 211, 160, 0.212) 20%, rgba(84, 211, 160, 0.16) 40%, rgba(84, 211, 160, 0.056) 68%, rgba(84, 211, 160, 0) 100%);
-  --home-sticky-surface: #e6f4f6;
-  --home-tabs-surface: var(--hh-color-card);
+  --home-search-height: calc(94rpx + 16px);
   background: var(--hh-color-page);
   padding-top: 0;
 }
 
 .home-shell {
-  padding: calc(150rpx + env(safe-area-inset-top)) var(--hh-page-x) 98rpx;
-  margin-bottom: -98rpx;
+  padding: calc(150rpx + env(safe-area-inset-top)) var(--hh-page-x) 0;
   background:
     var(--home-hero-highlight),
     linear-gradient(180deg,
       var(--home-hero-title-top) 0,
       var(--home-hero-title-edge) calc(150rpx + env(safe-area-inset-top)),
-      var(--home-hero-quote) calc(280rpx + env(safe-area-inset-top)),
-      var(--home-sticky-surface) 84%,
+      var(--home-hero-quote) 60%,
       var(--hh-color-page) 100%);
 }
 
@@ -3203,8 +3219,24 @@ onShareAppMessage(() => {
   position: sticky;
   top: calc(150rpx + env(safe-area-inset-top));
   z-index: $hh-z-sticky + 1;
-  padding: 4rpx var(--hh-page-x);
-  background: var(--home-sticky-surface);
+  padding: 4rpx var(--hh-page-x) 16px;
+  background: var(--hh-color-page);
+}
+
+/* Cover the fractional-pixel seam under the sticky search surface. */
+.home-search-sticky-shell::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--hh-color-page);
+  pointer-events: none;
+}
+
+.home-feed {
+  --pull-top-inset: 16px;
 }
 
 .home-search-sticky-shell .home-search {
@@ -3246,46 +3278,15 @@ onShareAppMessage(() => {
   font-weight: $hh-font-weight-medium;
 }
 
-.home-refresh-hint {
-  height: 164rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 15rpx;
-  color: #4b4b4b;
-}
-
-.home-refresh-spinner {
-  width: 38rpx;
-  height: 38rpx;
-  box-sizing: border-box;
-  border: 3rpx solid rgba(61, 173, 125, 0.22);
-  border-top-color: #3dad7d;
-  border-radius: 999rpx;
-  animation: homeRefreshSpin 0.8s linear infinite;
-}
-
-.home-refresh-hint text {
-  font-size: 30rpx;
-  line-height: 45rpx;
-  font-weight: $hh-font-weight-regular;
-  color: #4b4b4b;
-  white-space: nowrap;
-}
-
 .home-refresh-status {
-  min-height: 64rpx;
-  margin-top: 16rpx;
-  padding: 10rpx 20rpx;
+  padding: 16px 20rpx 32px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 20rpx;
-  border-radius: 16rpx;
-  background: rgba(255, 255, 255, 0.72);
   color: var(--hh-color-text-secondary);
-  font-size: 24rpx;
-  line-height: 36rpx;
+  font-size: $hh-font-body-lg;
+  line-height: 45rpx;
 }
 
 .home-refresh-retry {
@@ -3294,14 +3295,8 @@ onShareAppMessage(() => {
   font-weight: $hh-font-weight-bold;
 }
 
-@keyframes homeRefreshSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .archive-topic-shell {
-  min-height: calc(100vh - 150rpx - env(safe-area-inset-top) - 98rpx);
+  min-height: calc(100vh - 150rpx - env(safe-area-inset-top) - var(--home-search-height));
   background: var(--hh-color-card);
 }
 
@@ -3312,23 +3307,16 @@ onShareAppMessage(() => {
 
 .section-tabs-sticky-shell {
   position: sticky;
-  top: calc(150rpx + env(safe-area-inset-top) + 98rpx - 1px);
+  top: calc(150rpx + env(safe-area-inset-top) + var(--home-search-height) - 1px);
   z-index: $hh-z-sticky;
   margin: 34rpx 0 20rpx;
   padding: 12rpx 0;
-  background: var(--home-tabs-surface);
+  background: var(--hh-color-page);
 }
 
 .section-tabs-sticky-shell--archive {
   margin: 0;
-  padding: calc(24rpx + 1px) 0 0;
-  background: linear-gradient(
-    180deg,
-    var(--home-sticky-surface) 0%,
-    #edf7f8 30%,
-    #f7fbfb 68%,
-    var(--home-tabs-surface) 100%
-  );
+  padding: 1px 0 0;
 }
 
 .section-tabs-inner {

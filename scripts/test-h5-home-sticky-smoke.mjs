@@ -103,6 +103,8 @@ server.listen(0, '127.0.0.1', async () => {
         tabs,
         topicTabs,
         activeTopicTab,
+        pageColor: getComputedStyle(document.querySelector('.phone-inner')).backgroundColor,
+        tabbarTop: document.querySelector('.app-tabbar').getBoundingClientRect().top,
         topbarSurface: surface(document.querySelector('.home-topbar')),
         heroSurface: surface(document.querySelector('.home-shell')),
         searchSurface: surface(searchElement),
@@ -139,19 +141,13 @@ server.listen(0, '127.0.0.1', async () => {
       && surface.boxShadow === 'none'
       && surface.backdropFilter === 'none'
     )
-    if (!flatSurface(before.searchSurface) || before.searchSurface.backgroundColor !== 'rgb(230, 244, 246)') {
-      throw new Error(`search sticky wrapper has the wrong surface: ${JSON.stringify(before.searchSurface)}`)
-    }
-    if (
-      before.tabsSurface.backgroundColor !== 'rgba(0, 0, 0, 0)'
-      || !before.tabsSurface.backgroundImage.includes('rgb(230, 244, 246)')
-      || !before.tabsSurface.backgroundImage.includes('rgb(237, 247, 248)')
-      || !before.tabsSurface.backgroundImage.includes('rgb(247, 251, 251)')
-      || !before.tabsSurface.backgroundImage.includes('rgb(255, 255, 255)')
-      || before.tabsSurface.boxShadow !== 'none'
-      || before.tabsSurface.backdropFilter !== 'none'
-    ) {
-      throw new Error(`tags sticky wrapper does not fade cleanly into white: ${JSON.stringify(before.tabsSurface)}`)
+    for (const state of [before, searchPinned, tagsPinned]) {
+      for (const surface of [state.searchSurface, state.tabsSurface]) {
+        if (!flatSurface(surface) || surface.backgroundColor !== state.pageColor || state.pageColor === 'rgba(0, 0, 0, 0)') {
+          throw new Error(`sticky wrappers should match the opaque page background: ${JSON.stringify(surface)}`)
+        }
+      }
+      if (!close(state.search.bottom - state.searchBox.bottom, 16, 0.5)) throw new Error('missing 16px below search')
     }
     if (!flatSurface(before.topicTabsSurface) || before.topicTabsSurface.backgroundColor !== 'rgba(0, 0, 0, 0)') {
       throw new Error(`archive topic tabs should leave its wrapper surface visible: ${JSON.stringify(before.topicTabsSurface)}`)
@@ -160,7 +156,7 @@ server.listen(0, '127.0.0.1', async () => {
     if (!before.activeTopicTabHighlight.backgroundImage.includes('rgba(61, 173, 125, 0.3)') || !before.activeTopicTabHighlight.backgroundImage.includes('rgba(61, 173, 125, 0)')) {
       throw new Error(`active topic tab is missing the Figma green fade: ${JSON.stringify(before.activeTopicTabHighlight)}`)
     }
-    if (!close(before.hero.bottom, before.search.bottom)) throw new Error(`hero gradient does not cover the search surface: hero=${before.hero.bottom}, search=${before.search.bottom}`)
+    if (!close(before.hero.bottom, before.search.top)) throw new Error(`hero gradient must end at the top of search: hero=${before.hero.bottom}, search=${before.search.top}`)
     const sharedHighlight = 'rgba(84, 211, 160, 0.21)'
     if (!before.topbarSurface.backgroundImage.includes('rgb(207, 245, 242)') || !before.topbarSurface.backgroundImage.includes('rgb(221, 244, 244)')) {
       throw new Error(`masthead does not use the continuous hero palette: ${before.topbarSurface.backgroundImage}`)
@@ -168,10 +164,10 @@ server.listen(0, '127.0.0.1', async () => {
     if (!before.topbarSurface.backgroundImage.includes(sharedHighlight) || !before.heroSurface.backgroundImage.includes(sharedHighlight)) {
       throw new Error(`masthead and hero do not share one highlight: topbar=${before.topbarSurface.backgroundImage}, hero=${before.heroSurface.backgroundImage}`)
     }
-    if (!before.heroSurface.backgroundImage.includes('rgb(221, 244, 244)') || !before.heroSurface.backgroundImage.includes('rgb(222, 244, 244)') || !before.heroSurface.backgroundImage.includes('rgb(230, 244, 246)')) {
+    if (!before.heroSurface.backgroundImage.includes('rgb(221, 244, 244)') || !before.heroSurface.backgroundImage.includes('rgb(222, 244, 244)') || !before.heroSurface.backgroundImage.includes(before.pageColor)) {
       throw new Error(`hero gradient loses its mint color before the search surface: ${before.heroSurface.backgroundImage}`)
     }
-    if (!close(before.search.height, 51, 2)) throw new Error(`search surface height is not compact: ${before.search.height}`)
+    if (!close(before.search.height - before.searchBox.height, 18, 1)) throw new Error(`search surface height is not compact: ${before.search.height}`)
     if (!(before.topicTabs.height < 36)) throw new Error(`topic tabs top inset is still too tall: ${before.topicTabs.height}`)
     if (!(before.search.top > before.topbar.bottom + 20)) throw new Error('search is not initially in document flow')
     if (!close(searchPinned.search.top, searchPinned.topbar.bottom)) throw new Error('search did not pin below masthead')
@@ -187,6 +183,31 @@ server.listen(0, '127.0.0.1', async () => {
     if (tagsPinned.topicTabs.top < tagsPinned.tabs.top) throw new Error('visible archive topic tabs escaped the sticky shell')
     if (!close(restored.search.top, before.search.top)) throw new Error('reverse scroll did not release search sticky state')
     if (!close(restored.tabs.top, before.tabs.top)) throw new Error('reverse scroll did not release visible topic tabs')
+    await page.evaluate(() => {
+      const feed = document.querySelector('.home-feed')
+      for (const [type, clientY] of [['touchstart', 440], ['touchmove', 540]]) {
+        const touch = new Touch({ identifier: 1, target: feed, clientX: 120, clientY })
+        feed.dispatchEvent(new TouchEvent(type, { touches: [touch], bubbles: true }))
+      }
+    })
+    await page.waitForSelector('.pull-hint', { timeout: 2000 })
+    const pulled = await rects()
+    if (!close(pulled.search.top, restored.search.top) || !close(pulled.tabbarTop, restored.tabbarTop)
+      || !close(pulled.topbar.top, restored.topbar.top) || !close(pulled.tabs.top - restored.tabs.top, 50)) {
+      throw new Error('pull must move only feed content')
+    }
+    await page.dispatchEvent('.home-feed', 'touchend')
+    await page.waitForSelector('.pull-slot--refreshing', { timeout: 2000 })
+    await page.waitForTimeout(220)
+    const gaps = await page.evaluate(() => {
+      const slot = document.querySelector('.pull-slot').getBoundingClientRect()
+      const label = document.querySelector('.pull-hint').getBoundingClientRect()
+      const search = document.querySelector('.home-search-sticky-shell')
+      const searchBox = search.querySelector('.home-search-box').getBoundingClientRect()
+      const reserved = search.getBoundingClientRect().bottom - searchBox.bottom
+      return [reserved + label.top - slot.top, slot.bottom - label.bottom]
+    })
+    if (!gaps.every(gap => close(gap, 32, 0.5))) throw new Error(`refresh gaps should be 32px: ${gaps}`)
     console.log('[h5-home-sticky-smoke] PASS')
   } finally {
     await browser.close()

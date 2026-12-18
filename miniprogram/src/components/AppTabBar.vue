@@ -1,6 +1,6 @@
 <template>
   <view>
-    <view v-if="showPublishSheet" class="publish-mask" @tap="closePublishSheet">
+    <view v-if="showPublishSheet" class="publish-mask" @touchmove.stop.prevent @tap="closePublishSheet">
       <view class="publish-sheet" @tap.stop>
         <view class="publish-grid">
           <button

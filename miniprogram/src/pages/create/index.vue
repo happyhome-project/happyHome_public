@@ -31,6 +31,9 @@
         <text class="text-note-layout-desc">只调整排版，不改动你的文字</text>
       </view>
     </view>
+    <!-- #ifdef MP-WEIXIN -->
+    <scroll-view scroll-y enhanced :bounces="false" :show-scrollbar="false" style="height: calc(100vh - var(--create-nav-total-height, 116px))">
+    <!-- #endif -->
     <view v-if="!userStore.isLoggedIn" class="guard-state">
       <text class="guard-title">请先登录</text>
       <text class="guard-desc">登录后才能发布内容</text>
@@ -345,6 +348,9 @@
         </template>
       </view>
     </template>
+    <!-- #ifdef MP-WEIXIN -->
+    </scroll-view>
+    <!-- #endif -->
     <AppTabBar v-if="!selectedSection" current="create" @media-selected="handleInlineMediaIntent" />
   </view>
 </template>
@@ -1943,7 +1949,7 @@ async function handleSubmit() {
   margin: 0;
   padding: 24rpx 32rpx calc(240rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
-  min-height: 100vh;
+  min-height: calc(100vh - var(--create-nav-total-height, 116px));
   overflow-x: hidden;
 }
 

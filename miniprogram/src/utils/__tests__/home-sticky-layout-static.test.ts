@@ -22,12 +22,12 @@ describe('home progressive sticky navigation', () => {
     expect(page).toContain('class="home-search-sticky-shell"')
     expect(page).toMatch(/\.home-search-sticky-shell\s*\{[^}]*position:\s*sticky;/s)
     expect(page).toMatch(/\.home-search-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\)\);/s)
-    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ 98rpx - 1px\);/s)
+    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ var\(--home-search-height\) - 1px\);/s)
     expect(page).toMatch(/<\/view>\r?\n\r?\n    <view class="home-search-sticky-shell"/)
     const search = page.indexOf('class="home-search-sticky-shell"')
     const live = page.indexOf('<!-- Live strip')
     expect(search).toBeLessThan(live)
-    expect(page.indexOf('class="home-refresh-hint"')).toBeGreaterThan(search)
+    expect(page.indexOf('<PullRefreshHint')).toBeGreaterThan(search)
   })
 
   test('attaches the second sticky stage to the single visible archive topic tabs', () => {
@@ -58,30 +58,29 @@ describe('home progressive sticky navigation', () => {
     expect(command).toContain('node scripts/test-h5-home-sticky-smoke.mjs')
   })
 
-  test('fades the quote-colored search surface into the white archive surface', () => {
-    const search = ruleBody('.home-search-sticky-shell')
-    const tabs = ruleBody('.section-tabs-sticky-shell')
-    const archiveTabs = ruleBody('.section-tabs-sticky-shell--archive')
-
-    expect(search).toMatch(/background:\s*var\(--home-sticky-surface\);/)
-    expect(tabs).toMatch(/background:\s*var\(--home-tabs-surface\);/)
-    expect(archiveTabs).toMatch(
-      /background:\s*linear-gradient\(\s*180deg,\s*var\(--home-sticky-surface\) 0%,\s*#edf7f8 30%,\s*#f7fbfb 68%,\s*var\(--home-tabs-surface\) 100%\s*\);/,
-    )
-    for (const body of [search, tabs]) {
-      expect(body).not.toMatch(/box-shadow\s*:/)
-      expect(body).not.toMatch(/backdrop-filter\s*:/)
+  test('keeps the search and tabs flat and opaque on the page background', () => {
+    for (const selector of ['.home-search-sticky-shell', '.section-tabs-sticky-shell']) {
+      const body = ruleBody(selector)
+      expect(body).toContain('background: var(--hh-color-page);')
+      expect(body).not.toMatch(/gradient|box-shadow|backdrop-filter/)
     }
-    expect(page).toMatch(/--home-sticky-surface:\s*#e6f4f6;/)
-    expect(page).toMatch(/--home-tabs-surface:\s*var\(--hh-color-card\);/)
+    expect(ruleBody('.section-tabs-sticky-shell--archive')).not.toContain('gradient')
+  })
+
+  test('keeps refresh errors on the page surface with the loading text size', () => {
+    const status = ruleBody('.home-refresh-status')
+    const hint = readFileSync(resolve(__dirname, '../../components/PullRefreshHint.vue'), 'utf8')
+    expect(status).not.toMatch(/background|border-radius/)
+    expect(status).toContain('font-size: $hh-font-body-lg;')
+    expect(hint).toContain('font-size: $hh-font-body-lg;')
   })
 
   test('keeps a 16px visual gap from the search box to tabs without changing sticky offsets', () => {
     const archiveTabsShell = ruleBody('.section-tabs-sticky-shell--archive')
 
-    expect(archiveTabsShell).toMatch(/padding:\s*calc\(24rpx \+ 1px\)\s+0\s+0;/)
+    expect(archiveTabsShell).toMatch(/padding:\s*1px\s+0\s+0;/)
     expect(page).toMatch(/\.home-search-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\)\);/s)
-    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ 98rpx - 1px\);/s)
+    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ var\(--home-search-height\) - 1px\);/s)
   })
 
   test('uses the Figma tab text and selected green fade without changing text geometry', () => {
@@ -93,15 +92,11 @@ describe('home progressive sticky navigation', () => {
     expect(archiveTopicTabs).not.toContain('#ff2442')
   })
 
-  test('extends the hero gradient beneath the complete search surface', () => {
-    const hero = ruleBody('.home-shell')
-    const search = ruleBody('.home-search-sticky-shell')
-    const searchBox = ruleBody('.home-search-sticky-shell .home-search-box')
-
-    expect(hero).toMatch(/padding:\s*calc\(150rpx \+ env\(safe-area-inset-top\)\)\s+var\(--hh-page-x\)\s+98rpx;/)
-    expect(hero).toMatch(/margin-bottom:\s*-98rpx;/)
-    expect(search).toMatch(/padding:\s*4rpx\s+var\(--hh-page-x\);/)
-    expect(searchBox).toMatch(/min-height:\s*90rpx;/)
+  test('ends the hero above the search box and reserves the bottom gap in the sticky height', () => {
+    expect(ruleBody('.home-shell')).not.toContain('margin-bottom')
+    expect(ruleBody('.home-search-sticky-shell')).toContain('padding: 4rpx var(--hh-page-x) 16px;')
+    expect(ruleBody('.home-search-sticky-shell .home-search-box')).toContain('min-height: 90rpx;')
+    expect(page).toContain('--home-search-height: calc(94rpx + 16px);')
   })
 
   test('uses one continuous color field from masthead through the quote and search surface', () => {
@@ -116,7 +111,7 @@ describe('home progressive sticky navigation', () => {
     )
     expect(page.match(/var\(--home-hero-highlight\)/g) || []).toHaveLength(2)
     expect(hero).toMatch(
-      /linear-gradient\(180deg,\s*var\(--home-hero-title-top\) 0,\s*var\(--home-hero-title-edge\) calc\(150rpx \+ env\(safe-area-inset-top\)\),\s*var\(--home-hero-quote\) calc\(280rpx \+ env\(safe-area-inset-top\)\),\s*var\(--home-sticky-surface\) 84%,\s*var\(--hh-color-page\) 100%\)/,
+      /linear-gradient\(180deg,\s*var\(--home-hero-title-top\) 0,\s*var\(--home-hero-title-edge\) calc\(150rpx \+ env\(safe-area-inset-top\)\),\s*var\(--home-hero-quote\) 60%,\s*var\(--hh-color-page\) 100%\)/,
     )
     expect(topbar).toMatch(
       /linear-gradient\(180deg,\s*var\(--home-hero-title-top\) 0,\s*var\(--home-hero-title-edge\) 100%\)/,
@@ -124,7 +119,7 @@ describe('home progressive sticky navigation', () => {
   })
 
   test('reduces only the tabs top inset while preserving text geometry', () => {
-    expect(archiveTopicTabs).toMatch(/padding:\s*4rpx\s+var\(--hh-page-x\)\s+18rpx;/)
+    expect(archiveTopicTabs).toMatch(/padding:\s*0\s+var\(--hh-page-x\)\s+18rpx;/)
     expect(archiveTopicTabs).toMatch(/font-size:\s*28rpx;/)
     expect(archiveTopicTabs).toMatch(/line-height:\s*40rpx;/)
   })
@@ -134,15 +129,13 @@ describe('home progressive sticky navigation', () => {
     const title = ruleBody('.group-section-title')
 
     expect(activity).toMatch(/margin:\s*0\s+0\s+34rpx;/)
-    expect(activity).toMatch(/padding:\s*20rpx\s+24rpx\s+0;/)
-    expect(activity).toMatch(
-      /background:\s*linear-gradient\(180deg,\s*var\(--home-sticky-surface\) 0,\s*var\(--hh-color-page\) 96rpx\);/,
-    )
+    expect(activity).toContain('padding: 0 24rpx;')
+    expect(activity).not.toContain('gradient')
     expect(title).toMatch(/margin-bottom:\s*12rpx;/)
     expect(title).toMatch(/font-size:\s*var\(--hh-text-heading-sm-size\);/)
     expect(title).toMatch(/line-height:\s*var\(--hh-text-heading-sm-line\);/)
 
     expect(page).toMatch(/\.home-search-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\)\);/s)
-    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ 98rpx - 1px\);/s)
+    expect(page).toMatch(/\.section-tabs-sticky-shell\s*\{[^}]*top:\s*calc\(150rpx \+ env\(safe-area-inset-top\) \+ var\(--home-search-height\) - 1px\);/s)
   })
 })

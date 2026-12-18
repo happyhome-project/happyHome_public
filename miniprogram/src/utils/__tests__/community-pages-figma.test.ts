@@ -85,7 +85,7 @@ describe('Figma community directory pages', () => {
     const appOnShow = app.slice(app.lastIndexOf('onShow(async () => {'))
     const profile = readPage('profile')
     const profileOnShowStart = profile.lastIndexOf('onShow(() => {')
-    const profileOnShow = profile.slice(profileOnShowStart, profile.indexOf('onPullDownRefresh', profileOnShowStart))
+    const profileOnShow = profile.slice(profileOnShowStart, profile.indexOf('onShareAppMessage(', profileOnShowStart))
 
     expect(app).toContain("from './utils/community-directory-cache'")
     expect(appOnShow).toContain('void primeCommunityDirectory(')
@@ -164,7 +164,7 @@ describe('Figma community directory pages', () => {
     const code = readPage('index')
     const singleRefresh = code.match(/async function runSingleHomeRefresh[\s\S]*?(?=\nasync function refreshHomeData)/)?.[0] ?? ''
     const onShowIndex = code.lastIndexOf('onShow(() => {')
-    const pullRefreshIndex = code.indexOf('onPullDownRefresh(', onShowIndex)
+    const pullRefreshIndex = code.indexOf('async function refreshFromPull(', onShowIndex)
     const onShowBlock = code.slice(onShowIndex, pullRefreshIndex)
 
     expect(code).toContain('homeRefreshError')

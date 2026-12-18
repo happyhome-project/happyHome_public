@@ -14,7 +14,7 @@
     },
     {
       "path": "pages/index/index",
-      "style": { "navigationBarTitleText": "社群助手", "navigationStyle": "custom", "enablePullDownRefresh": true }
+      "style": { "navigationBarTitleText": "社群助手", "navigationStyle": "custom", "enablePullDownRefresh": false, "disableScroll": true }
     },
     {
       "path": "pages/search/index",
@@ -26,19 +26,19 @@
     },
     {
       "path": "pages/create/index",
-      "style": { "navigationBarTitleText": "发帖", "navigationStyle": "custom" }
+      "style": { "navigationBarTitleText": "发帖", "navigationStyle": "custom", "enablePullDownRefresh": false, "disableScroll": true }
     },
     {
       "path": "pages/profile/index",
-      "style": { "navigationBarTitleText": "我的", "navigationStyle": "custom", "enablePullDownRefresh": true }
+      "style": { "navigationBarTitleText": "我的", "navigationStyle": "custom", "enablePullDownRefresh": false, "disableScroll": true }
     },
     {
       "path": "pages/my-posts/index",
-      "style": { "navigationBarTitleText": "我发布的", "enablePullDownRefresh": true }
+      "style": { "navigationBarTitleText": "我发布的", "enablePullDownRefresh": false, "disableScroll": true }
     },
     {
       "path": "pages/my-activities/index",
-      "style": { "navigationBarTitleText": "我的活动", "enablePullDownRefresh": true }
+      "style": { "navigationBarTitleText": "我的活动", "enablePullDownRefresh": false, "disableScroll": true }
     },
     {
       "path": "pages/detail/index",
