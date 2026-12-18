@@ -44,6 +44,15 @@ test('cloud build emits the exact lockfile wx-server-sdk version instead of a fl
   assert.match(source, /wxServerSdkVersion/)
 })
 
+test('cloud installs pin the SDK transitive sax to the Node 16 compatible lock version', async () => {
+  const lock = JSON.parse(await readFile(new URL('../../package-lock.json', import.meta.url), 'utf8'))
+  assert.match(lock.packages['node_modules/sax'].version, /^1\.\d+\.\d+$/)
+  const source = await readFile(new URL('../../cloud/build.mjs', import.meta.url), 'utf8')
+  assert.ok(source.includes("rootLock.packages?.['node_modules/sax']?.version"))
+  assert.match(source, /dependencies: \{[^}]*sax: saxVersion/)
+  assert.match(source, /overrides: \{ sax: saxVersion \}/)
+})
+
 test('cloud runtime integrity includes the release wrapper as well as the business handler', async () => {
   const source = await readFile(new URL('../../cloud/build.mjs', import.meta.url), 'utf8')
   const writeWrapper = source.indexOf("writeFileSync(join(outDir, 'index.js'), createCloudReleaseProbeWrapper())")

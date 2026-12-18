@@ -20,6 +20,13 @@ if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(wxServerSdkVersion)) {
   throw new Error('root package-lock.json must pin an exact wx-server-sdk version')
 }
 
+// CloudBase installs the SDK outside our lockfile. xml2js accepts sax 2,
+// which accesses the missing global WritableStream at load time on Node 16.
+const saxVersion = rootLock.packages?.['node_modules/sax']?.version
+if (!/^1\.\d+\.\d+$/.test(saxVersion)) {
+  throw new Error('Node 16 cloud functions require an exact sax 1.x version in package-lock.json')
+}
+
 function transpileTsFile(sourcePath, outPath, transform) {
   const source = readFileSync(sourcePath, 'utf8')
   let output = ts.transpileModule(source, {
@@ -128,7 +135,8 @@ for (const fnName of functions) {
       name: fnName,
       version: '1.0.0',
       main: 'index.js',
-      dependencies: { 'wx-server-sdk': wxServerSdkVersion }
+      dependencies: { 'wx-server-sdk': wxServerSdkVersion, sax: saxVersion },
+      overrides: { sax: saxVersion }
     }, null, 2)
   )
 
