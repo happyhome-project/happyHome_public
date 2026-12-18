@@ -1,44 +1,53 @@
 <template>
-  <view class="my-activities-page" data-testid="my-activities-page">
+  <view class="list-screen">
     <view class="my-activities-heading">
       <text class="my-activities-title">我的活动</text>
       <text v-if="total" class="my-activities-count">{{ total }} 个</text>
     </view>
+    <scroll-view class="list-viewport" scroll-y enhanced :bounces="false" :show-scrollbar="false"
+      @scroll="onListScroll" @scrolltolower="loadMore">
+      <view class="my-activities-page" data-testid="my-activities-page"
+        @touchstart="startPull" @touchmove="movePull" @touchend="endPull" @touchcancel="cancelPull">
+        <PullRefreshHint :height="pullHeight" :refreshing="refreshing" label="用例加载中" />
 
-    <view v-if="loading && !hasCards" class="my-activities-skeletons">
-      <view v-for="item in 4" :key="item" class="my-activities-skeleton" />
-    </view>
+        <view v-if="loading && !refreshing && !hasCards" class="my-activities-skeletons">
+          <view v-for="item in 4" :key="item" class="my-activities-skeleton" />
+        </view>
 
-    <view v-else-if="error && !hasCards" class="my-activities-state">
-      <text class="my-activities-state-title">暂时没有加载出来</text>
-      <text class="my-activities-state-copy">{{ error }}</text>
-      <button class="my-activities-primary" @tap="loadActivities(true)">重试</button>
-    </view>
+        <view v-else-if="error && !hasCards" class="my-activities-state">
+          <text class="my-activities-state-title">暂时没有加载出来</text>
+          <text class="my-activities-state-copy">{{ error }}</text>
+          <button class="my-activities-primary" @tap="loadActivities(true)">重试</button>
+        </view>
 
-    <view v-else-if="!hasCards" class="my-activities-empty" data-testid="my-activities-empty">
-      <image
-        class="my-activities-empty-art"
-        src="/static/profile/my-activities-empty.svg"
-        mode="aspectFit"
-      />
-      <text class="my-activities-state-title">您还没参加任何活动</text>
-      <text class="my-activities-state-copy">独乐乐不如众乐乐，快去参加或者发起活动吧~</text>
-      <view class="my-activities-actions">
-        <button class="my-activities-primary" @tap="goDiscover">去首页看看</button>
-        <button class="my-activities-secondary" @tap="goPublish">发起活动</button>
+        <view v-else-if="!hasCards" class="my-activities-empty" data-testid="my-activities-empty">
+          <image
+            class="my-activities-empty-art"
+            src="/static/profile/my-activities-empty.svg"
+            mode="aspectFit"
+          />
+          <text class="my-activities-state-title">您还没参加任何活动</text>
+          <text class="my-activities-state-copy">独乐乐不如众乐乐，快去参加或者发起活动吧~</text>
+          <view class="my-activities-actions">
+            <button class="my-activities-primary" @tap="goDiscover">去首页看看</button>
+            <button class="my-activities-secondary" @tap="goPublish">发起活动</button>
+          </view>
+        </view>
+
+        <AuthorPostColumns v-else :columns="columns" @open="openPost" />
+
+        <view v-if="loading && !refreshing && hasCards" class="my-activities-footer">加载中...</view>
+        <view v-else-if="hasCards && !hasMore" class="my-activities-footer">已经到底了</view>
       </view>
-    </view>
-
-    <AuthorPostColumns v-else :columns="columns" @open="openPost" />
-
-    <view v-if="loading && hasCards" class="my-activities-footer">加载中...</view>
-    <view v-else-if="hasCards && !hasMore" class="my-activities-footer">已经到底了</view>
+    </scroll-view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { onPullDownRefresh, onReachBottom, onShow } from '@dcloudio/uni-app'
+import PullRefreshHint from '../../components/PullRefreshHint.vue'
+import { usePullRefresh } from '../../utils/use-pull-refresh'
+import { onHide, onShow } from '@dcloudio/uni-app'
 import { postApi } from '../../api/cloud'
 import AuthorPostColumns from '../../components/AuthorPostColumns.vue'
 import { useUserStore } from '../../store/user'
@@ -64,17 +73,20 @@ onShow(() => {
   void loadActivities(true)
 })
 
-onPullDownRefresh(async () => {
-  try {
-    await loadActivities(true)
-  } finally {
-    uni.stopPullDownRefresh()
-  }
-})
+let atTop = true
+function onListScroll(event: { detail: { scrollTop: number } }) {
+  atTop = event.detail.scrollTop <= 1
+}
 
-onReachBottom(() => {
+const { pullHeight, refreshing, startPull, movePull, endPull, cancelPull } = usePullRefresh(
+  () => atTop && !loading.value && userStore.isLoggedIn,
+  () => loadActivities(true),
+)
+onHide(cancelPull)
+
+function loadMore() {
   if (hasMore.value && !loading.value) void loadActivities(false)
-})
+}
 
 async function loadActivities(reset: boolean) {
   if (loading.value) return
@@ -117,8 +129,10 @@ function goPublish() {
 </script>
 
 <style lang="scss" scoped>
+.list-screen { display: flex; flex-direction: column; height: 100vh; background: #fff; }
+.list-viewport { flex: 1; min-height: 0; height: 0; }
 .my-activities-page {
-  min-height: 100vh;
+  min-height: 100%;
   padding: 0 16rpx calc(42rpx + env(safe-area-inset-bottom));
   background: #fff;
   box-sizing: border-box;
@@ -127,7 +141,7 @@ function goPublish() {
   display: flex;
   align-items: baseline;
   gap: 12rpx;
-  padding: 28rpx 4rpx 24rpx;
+  padding: 28rpx 20rpx 24rpx;
 }
 .my-activities-title { color: #171717; font-size: 36rpx; font-weight: 650; }
 .my-activities-count { color: #999; font-size: 22rpx; }

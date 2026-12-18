@@ -42,7 +42,7 @@ assert(
 
 assert(
   archiveShellRule.includes(
-    'min-height: calc(100vh - 150rpx - env(safe-area-inset-top) - 98rpx)',
+    'min-height: calc(100vh - 150rpx - env(safe-area-inset-top) - var(--home-search-height))',
   ),
   'home archive shell should cover the viewport below the pinned masthead and search controls.',
 )

@@ -1,36 +1,45 @@
 <template>
-  <view class="my-posts-page" data-testid="my-posts-page">
+  <view class="list-screen">
     <view class="my-posts-heading">
       <text class="my-posts-title">我发布的</text>
       <text v-if="total" class="my-posts-count">{{ total }} 篇</text>
     </view>
+    <scroll-view class="list-viewport" scroll-y enhanced :bounces="false" :show-scrollbar="false"
+      @scroll="onListScroll" @scrolltolower="loadMore">
+      <view class="my-posts-page" data-testid="my-posts-page"
+        @touchstart="startPull" @touchmove="movePull" @touchend="endPull" @touchcancel="cancelPull">
+        <PullRefreshHint :height="pullHeight" :refreshing="refreshing" label="用例加载中" />
 
-    <view v-if="loading && !hasCards" class="my-posts-skeletons">
-      <view v-for="item in 4" :key="item" class="my-posts-skeleton" />
-    </view>
+        <view v-if="loading && !refreshing && !hasCards" class="my-posts-skeletons">
+          <view v-for="item in 4" :key="item" class="my-posts-skeleton" />
+        </view>
 
-    <view v-else-if="error && !hasCards" class="my-posts-state">
-      <text class="my-posts-state-title">暂时没有加载出来</text>
-      <text class="my-posts-state-copy">{{ error }}</text>
-      <button class="my-posts-state-button" @tap="loadPosts(true)">重试</button>
-    </view>
+        <view v-else-if="error && !hasCards" class="my-posts-state">
+          <text class="my-posts-state-title">暂时没有加载出来</text>
+          <text class="my-posts-state-copy">{{ error }}</text>
+          <button class="my-posts-state-button" @tap="loadPosts(true)">重试</button>
+        </view>
 
-    <view v-else-if="!hasCards" class="my-posts-state">
-      <text class="my-posts-state-title">还没有发布内容</text>
-      <text class="my-posts-state-copy">从一张照片或一段文字开始记录吧</text>
-      <button class="my-posts-state-button" @tap="goPublish">去发布</button>
-    </view>
+        <view v-else-if="!hasCards" class="my-posts-state">
+          <text class="my-posts-state-title">还没有发布内容</text>
+          <text class="my-posts-state-copy">从一张照片或一段文字开始记录吧</text>
+          <button class="my-posts-state-button" @tap="goPublish">去发布</button>
+        </view>
 
-    <AuthorPostColumns v-else :columns="columns" @open="openPost" />
+        <AuthorPostColumns v-else :columns="columns" @open="openPost" />
 
-    <view v-if="loading && hasCards" class="my-posts-footer">加载中...</view>
-    <view v-else-if="hasCards && !hasMore" class="my-posts-footer">已经到底了</view>
+        <view v-if="loading && !refreshing && hasCards" class="my-posts-footer">加载中...</view>
+        <view v-else-if="hasCards && !hasMore" class="my-posts-footer">已经到底了</view>
+      </view>
+    </scroll-view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { onPullDownRefresh, onReachBottom, onShow } from '@dcloudio/uni-app'
+import PullRefreshHint from '../../components/PullRefreshHint.vue'
+import { usePullRefresh } from '../../utils/use-pull-refresh'
+import { onHide, onShow } from '@dcloudio/uni-app'
 import { postApi } from '../../api/cloud'
 import AuthorPostColumns from '../../components/AuthorPostColumns.vue'
 import { useUserStore } from '../../store/user'
@@ -57,17 +66,20 @@ onShow(() => {
   void loadPosts(true)
 })
 
-onPullDownRefresh(async () => {
-  try {
-    await loadPosts(true)
-  } finally {
-    uni.stopPullDownRefresh()
-  }
-})
+let atTop = true
+function onListScroll(event: { detail: { scrollTop: number } }) {
+  atTop = event.detail.scrollTop <= 1
+}
 
-onReachBottom(() => {
+const { pullHeight, refreshing, startPull, movePull, endPull, cancelPull } = usePullRefresh(
+  () => atTop && !loading.value && userStore.isLoggedIn,
+  () => loadPosts(true),
+)
+onHide(cancelPull)
+
+function loadMore() {
   if (hasMore.value && !loading.value) void loadPosts(false)
-})
+}
 
 async function loadPosts(reset: boolean) {
   if (loading.value) return
@@ -99,8 +111,10 @@ function goPublish() {
 </script>
 
 <style lang="scss" scoped>
+.list-screen { display: flex; flex-direction: column; height: 100vh; background: #fff; }
+.list-viewport { flex: 1; min-height: 0; height: 0; }
 .my-posts-page {
-  min-height: 100vh;
+  min-height: 100%;
   padding: 0 16rpx calc(42rpx + env(safe-area-inset-bottom));
   background: #fff;
   box-sizing: border-box;
@@ -110,7 +124,7 @@ function goPublish() {
   display: flex;
   align-items: baseline;
   gap: 12rpx;
-  padding: 28rpx 4rpx 24rpx;
+  padding: 28rpx 20rpx 24rpx;
 }
 
 .my-posts-title { color: #171717; font-size: 36rpx; font-weight: 650; }

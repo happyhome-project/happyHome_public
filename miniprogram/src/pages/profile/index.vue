@@ -10,6 +10,9 @@
       :inert="isEditingProfile"
       :aria-hidden="isEditingProfile ? 'true' : undefined"
     >
+    <!-- #ifdef MP-WEIXIN -->
+    <scroll-view scroll-y enhanced :bounces="false" :show-scrollbar="false" style="height: calc(100vh - 132rpx - env(safe-area-inset-bottom))">
+    <!-- #endif -->
     <view class="profile-custom-nav" :style="profileCustomNavStyle">
       <view class="profile-custom-nav-row">
         <text class="profile-custom-nav-title">我的</text>
@@ -421,6 +424,9 @@
       :cover-image="currentCommunityCoverImage"
       @update:image-url="shareImageUrl = $event"
     />
+    <!-- #ifdef MP-WEIXIN -->
+    </scroll-view>
+    <!-- #endif -->
     <AppTabBar current="profile" />
     </view>
 
@@ -501,7 +507,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
-import { onPullDownRefresh, onShareAppMessage, onShow } from '@dcloudio/uni-app'
+import { onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { useCommunityStore } from '../../store/community'
 import { useUserStore } from '../../store/user'
 import { communityApi, memberApi, notificationApi, type ApprovalNotificationEventType } from '../../api/cloud'
@@ -1436,16 +1442,6 @@ onShow(() => {
     })
   }
   void refreshProfileData('show')
-})
-
-onPullDownRefresh(async () => {
-  try {
-    await refreshProfileData('pullDown')
-  } catch {
-    uni.showToast({ title: '刷新失败，请重试', icon: 'none' })
-  } finally {
-    uni.stopPullDownRefresh()
-  }
 })
 
 onShareAppMessage(() => {

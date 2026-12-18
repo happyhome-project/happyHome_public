@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
+import { usePullRefresh } from '../use-pull-refresh'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
@@ -11,47 +12,36 @@ function readProjectFile(relativePath: string) {
 }
 
 describe('mini-program pull-down refresh contract', () => {
-  const refreshPages = [
-    { path: 'pages/index/index', source: 'pages/index/index.vue' },
-    { path: 'pages/profile/index', source: 'pages/profile/index.vue' },
-    { path: 'pages/onboarding/index', source: 'pages/onboarding/index.vue' },
-  ]
-
-  test.each(refreshPages)('$path enables native pull-down refresh', ({ path }) => {
-    const pagesJson = JSON.parse(readProjectFile('pages.json'))
-    const page = pagesJson.pages.find((item: any) => item.path === path)
-
-    expect(page?.style?.enablePullDownRefresh).toBe(true)
+  test.each(['index', 'profile', 'create', 'my-posts', 'my-activities'])('%s locks the page and scrolls inside it', name => {
+    const path = `pages/${name}/index`
+    const pages = JSON.parse(readProjectFile('pages.json')).pages
+    expect(pages.find((item: any) => item.path === path).style).toMatchObject({
+      enablePullDownRefresh: false, disableScroll: true,
+    })
+    const code = readProjectFile(path + '.vue')
+    expect(code).not.toContain('onPullDownRefresh')
+    expect(code).toContain(':bounces="false"')
+    if (name.startsWith('my-')) {
+      expect(code).toContain('label="用例加载中"')
+      expect(code).toContain('@scrolltolower="loadMore"')
+    } else {
+      expect(code.indexOf('<AppTabBar')).toBeGreaterThan(code.lastIndexOf('</scroll-view>'))
+      if (name !== 'index') expect(code).not.toContain('usePullRefresh')
+    }
   })
 
-  test.each(refreshPages)('$path wires pull-down to refresh work and stops the native spinner', ({ source }) => {
-    const code = readProjectFile(source)
-
-    expect(code).toContain('onPullDownRefresh')
-    expect(code).toContain('uni.stopPullDownRefresh()')
+  test('onboarding keeps native refresh', () => {
+    const pages = JSON.parse(readProjectFile('pages.json')).pages
+    expect(pages.find((item: any) => item.path === 'pages/onboarding/index').style.enablePullDownRefresh).toBe(true)
+    expect(readProjectFile('pages/onboarding/index.vue')).toContain('uni.stopPullDownRefresh()')
   })
 
-  test('home page shows the Figma refresh hint only during pull-down refresh', () => {
+  test('home refresh starts after search and keeps the previous feed', () => {
     const code = readProjectFile('pages/index/index.vue')
-
-    expect(code).toContain('showHomePullRefreshHint')
-    expect(code).toContain('用力加载中...')
-    expect(code).toContain('HOME_PULL_REFRESH_HINT_MIN_MS')
-    expect(code).toContain('activeHomeRefreshPromise')
-    expect(code).toMatch(/onPullDownRefresh[\s\S]*showHomePullRefreshHint\.value = true/)
-    expect(code).toMatch(/finally[\s\S]*showHomePullRefreshHint\.value = false[\s\S]*uni\.stopPullDownRefresh\(\)/)
+    expect(code.indexOf('class="home-feed"')).toBeGreaterThan(code.indexOf('class="home-search-sticky-shell"'))
+    expect(code).toContain('label="用力加载中..."')
+    expect(code).toContain('await refreshHomeData({ force: true, preserveArchive: true })')
     expect(code).toMatch(/if \(activeHomeRefreshPromise\)[\s\S]*await activeHomeRefreshPromise/)
-  })
-
-  test('home refresh hint keeps the compact Figma loading rhythm', () => {
-    const code = readProjectFile('pages/index/index.vue')
-
-    expect(code).toContain('height: 164rpx;')
-    expect(code).toContain('gap: 15rpx;')
-    expect(code).toContain('width: 38rpx;')
-    expect(code).toContain('height: 38rpx;')
-    expect(code).toContain('font-size: 30rpx;')
-    expect(code).toContain('line-height: 45rpx;')
   })
 
   test('home page does not load server guest intro config', () => {
@@ -59,5 +49,56 @@ describe('mini-program pull-down refresh contract', () => {
 
     expect(code).not.toContain('normalizeGuestIntroConfig')
     expect(code).not.toContain('guestIntroConfig')
+  })
+})
+
+describe('content pull gesture', () => {
+  const touch = (clientX: number, clientY: number) => ({ touches: [{ clientX, clientY }] })
+
+  test('rejects taps, short, reversed, horizontal, cancelled and mid-list pulls', async () => {
+    const reload = vi.fn(async () => {})
+    let top = true
+    const pull = usePullRefresh(() => top, reload)
+    for (const point of [touch(0, 0), touch(0, 30), touch(0, -100), touch(120, 100)]) {
+      pull.startPull(touch(0, 0))
+      pull.movePull(point)
+      await pull.endPull()
+    }
+    pull.startPull(touch(0, 0))
+    pull.movePull(touch(0, 110))
+    pull.cancelPull()
+    await pull.endPull()
+    top = false
+    pull.startPull(touch(0, 0))
+    top = true
+    pull.movePull(touch(0, 110))
+    await pull.endPull()
+    expect(reload).not.toHaveBeenCalled()
+    expect(pull.pullHeight.value).toBe(0)
+  })
+
+  test('limits drag distance, refreshes only once and releases even on failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const reload = vi.fn(async () => { throw new Error('offline') })
+      const pull = usePullRefresh(() => true, reload)
+      const swipe = () => {
+        pull.startPull(touch(0, 0))
+        pull.movePull(touch(0, 400))
+      }
+      swipe()
+      expect(pull.pullHeight.value).toBe(64)
+      const done = expect(pull.endPull()).rejects.toThrow('offline')
+      expect(pull.refreshing.value).toBe(true)
+      swipe()
+      await pull.endPull()
+      expect(reload).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(480)
+      await done
+      expect(pull.refreshing.value).toBe(false)
+      expect(pull.pullHeight.value).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

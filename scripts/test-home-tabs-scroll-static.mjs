@@ -57,7 +57,7 @@ assert(
 )
 assert(stickyTabsShellRule.includes('position: sticky'), 'home sticky shell should use sticky positioning.')
 assert(
-  stickyTabsShellRule.includes('top: calc(150rpx + env(safe-area-inset-top) + 98rpx - 1px)'),
+  stickyTabsShellRule.includes('top: calc(150rpx + env(safe-area-inset-top) + var(--home-search-height) - 1px)'),
   'home tabs should overlap the pinned search surface by 1px to cover the compositor seam.',
 )
 
