@@ -1,3 +1,5 @@
+import { ACTIVITY_INVITE_SYSTEM_KEY, ACTIVITY_INVITE_WIDGET_IDS } from '../shared/activity-invite'
+import { collaborationTime } from '../shared/collaboration-expiry'
 import { AUDIO_ALLOWED_EXTS, AUDIO_MAX_SIZE_BYTES } from '../shared/types'
 import type { PostContent, Section, Widget, WidgetType } from '../shared/types'
 import { isGuideNoteSection } from '../shared/guide-note-widgets'
@@ -478,6 +480,12 @@ export function validateContentValues(
         throw new Error(`音频控件「${widget.label || '未命名'}」必须是音频条目数组`)
       }
       value.forEach((item, index) => validateAudioTrack(item, widget.label, index))
+    }
+  }
+  if (section.systemKey === ACTIVITY_INVITE_SYSTEM_KEY) {
+    const { startsAt, endsAt } = ACTIVITY_INVITE_WIDGET_IDS
+    if (content[endsAt] && !(collaborationTime(content[endsAt]) > collaborationTime(content[startsAt]))) {
+      throw new Error('结束时间必须晚于出发时间')
     }
   }
   validateRealtimeHomeTitle(section, content)

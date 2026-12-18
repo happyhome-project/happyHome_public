@@ -211,3 +211,20 @@ test('buildHomeFeed 为所有社群返回同一组全局协作模板及当前社
     collection === 'posts' && where.area === 'collaboration'
   ))).toHaveLength(2)
 })
+
+test('expired pinned rides do not consume a home slot', async () => {
+  const [template] = buildInitialCollaborationTemplates()
+  const ride = { communityId: 'c', area: 'collaboration', collaborationTemplateId: template._id, status: 'active' }
+  ;(db.query as jest.Mock).mockImplementation(async (collection: string) => {
+    if (collection === 'collaboration_templates') return [template]
+    if (collection === 'posts') return [
+      { ...ride, _id: 'old', isPinned: true, content: { carpool_departure_time: '2000-12-13T14:00:00' } },
+      { ...ride, _id: 'new', content: { carpool_departure_time: '2099-12-13T14:00:00' } },
+    ]
+    return []
+  })
+  const feed = await buildHomeFeed('c', 'viewer', {
+    skipMembershipCheck: true, viewerIsMember: true, limitPerSection: 1,
+  })
+  expect(feed.collaborationPostsByTemplate[template._id].map(post => post._id)).toEqual(['new'])
+})

@@ -7,6 +7,7 @@ export const ACTIVITY_INVITE_SOURCE_WIDGET_ID = 'guide_activity_invite'
 export const ACTIVITY_INVITE_WIDGET_IDS = {
   title: 'activity_invite_title',
   startsAt: 'activity_invite_starts_at',
+  endsAt: 'activity_invite_ends_at',
   location: 'activity_invite_location',
   contact: 'activity_invite_contact',
   capacity: 'activity_invite_capacity',
@@ -24,6 +25,18 @@ export function buildActivityInviteSourceWidget(): Widget {
     order: 10,
     showInList: false,
     locked: true,
+  }
+}
+
+export function activityEndWidget(order: number): Widget {
+  return {
+    widgetId: ACTIVITY_INVITE_WIDGET_IDS.endsAt,
+    type: 'datetime',
+    label: '结束时间',
+    fieldKey: 'endsAt',
+    required: false,
+    order,
+    showInList: false,
   }
 }
 
@@ -47,13 +60,14 @@ export function buildActivityInviteSectionWidgets(): Widget[] {
       order: 1,
       showInList: true,
     },
+    activityEndWidget(2),
     {
       widgetId: ACTIVITY_INVITE_WIDGET_IDS.location,
       type: 'location',
       label: '集合地点',
       fieldKey: 'location',
       required: true,
-      order: 2,
+      order: 3,
       showInList: false,
     },
     {
@@ -62,7 +76,7 @@ export function buildActivityInviteSectionWidgets(): Widget[] {
       label: '联系电话',
       fieldKey: 'contact',
       required: true,
-      order: 3,
+      order: 4,
       showInList: false,
       visibility: 'member',
     },
@@ -72,7 +86,7 @@ export function buildActivityInviteSectionWidgets(): Widget[] {
       label: '人数上限',
       fieldKey: 'capacity',
       required: true,
-      order: 4,
+      order: 5,
       showInList: false,
       unit: '人',
     },
@@ -82,7 +96,7 @@ export function buildActivityInviteSectionWidgets(): Widget[] {
       label: '补充说明',
       fieldKey: 'note',
       required: false,
-      order: 5,
+      order: 6,
       showInList: false,
     },
     {
@@ -91,7 +105,7 @@ export function buildActivityInviteSectionWidgets(): Widget[] {
       label: '我要参与',
       fieldKey: 'attendance',
       required: false,
-      order: 6,
+      order: 7,
       showInList: true,
       capacityWidgetId: ACTIVITY_INVITE_WIDGET_IDS.capacity,
     },
