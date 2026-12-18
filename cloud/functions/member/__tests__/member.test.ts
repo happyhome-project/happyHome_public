@@ -517,14 +517,32 @@ test('pendingList：返回社区所有待审批成员', async () => {
     .mockResolvedValueOnce([]) // admin_accounts：不是 superAdmin
     .mockResolvedValueOnce([{ _id: 'admin-member', role: 'admin', status: 'active' }])
     .mockResolvedValueOnce([
-      { _id: 'm1', status: 'pending' },
-      { _id: 'm2', status: 'pending' },
+      { _id: 'm1', userId: 'u1', status: 'pending' },
+      { _id: 'm2', userId: 'u2', status: 'pending' },
     ])
+  ;(db.getByIds as jest.Mock).mockResolvedValueOnce([
+    { _id: 'u2', nickName: ' 小青 ', avatarUrl: 'cloud://avatar', role: 'user', backgroundFetchToken: 'private' },
+  ])
 
   const result = await handlePendingList({ communityId: 'c1' }, 'test-openid')
 
   expect(db.query).toHaveBeenCalledWith('community_members', { communityId: 'c1', status: 'pending' })
-  expect(result.members).toHaveLength(2)
+  expect(db.getByIds).toHaveBeenCalledWith('users', ['u1', 'u2'])
+  expect(result.members).toEqual([
+    { _id: 'm1', userId: 'u1', status: 'pending', nickName: '', avatarUrl: '' },
+    { _id: 'm2', userId: 'u2', status: 'pending', nickName: '小青', avatarUrl: 'cloud://avatar' },
+  ])
+})
+
+test('pendingList：用户资料查询失败时仍能审批', async () => {
+  ;(db.getById as jest.Mock).mockResolvedValueOnce({ _id: 'test-openid', role: 'superAdmin' })
+  ;(db.query as jest.Mock).mockResolvedValueOnce([{ _id: 'm1', userId: 'u1', status: 'pending' }])
+  ;(db.getByIds as jest.Mock).mockRejectedValueOnce(new Error('unavailable'))
+
+  const result = await handlePendingList({ communityId: 'c1' }, 'test-openid')
+  expect(result.members).toEqual([
+    { _id: 'm1', userId: 'u1', status: 'pending', nickName: '', avatarUrl: '' },
+  ])
 })
 
 test('pendingList：superAdmin 可查看任意社区待审批成员', async () => {
