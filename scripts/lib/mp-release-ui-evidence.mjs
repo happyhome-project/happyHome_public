@@ -88,6 +88,13 @@ export async function invokeCompiledComponentEvent({
 }
 
 export function hasReleaseHomeNavigationEvidence(evidence = {}) {
+  if (evidence.navigation) {
+    const { windowWidth, windowHeight, root, tabs, publish } = evidence.navigation
+    const visible = r => r?.width > 1 && r.height > 1 &&
+      r.left < windowWidth && r.right > 0 && r.top < windowHeight && r.bottom > 0
+    return visible(root) && Math.abs(root.bottom - windowHeight) <= 2 &&
+      Array.isArray(tabs) && tabs.length === 2 && tabs.every(visible) && visible(publish)
+  }
   return evidence.navigationEvidencePassed === true ||
     Number(evidence.appTabBarCount || 0) > 0 ||
     String(evidence.text || '').trim().endsWith('首页+我的')
