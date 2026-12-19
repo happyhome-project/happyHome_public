@@ -1145,17 +1145,21 @@ async function captureHomeTabsLayout(mp) {
       query.select('.home-topbar').boundingClientRect()
       query.select('.home-search-sticky-shell').boundingClientRect()
       query.select('.archive-topic-shell').boundingClientRect()
+      // WeChat selector queries cannot target the scroll-view by tag name.
+      query.select('.phone-inner').boundingClientRect()
       query.selectViewport().scrollOffset()
       query.exec((items) => {
         const tabs = Array.isArray(items?.[0]) ? items[0] : []
         const topbar = items?.[1] || null
         const search = items?.[2] || null
         const archiveShell = items?.[3] || null
-        const viewport = items?.[4] || {}
+        const content = items?.[4]
+        if (!Number.isFinite(content?.top)) return resolveLayout({ error: 'missing home content position' })
+        const viewport = items?.[5] || {}
         const windowInfo = wx.getWindowInfo?.() || wx.getSystemInfoSync?.() || {}
         const safeTop = Number(windowInfo.safeArea?.top || 0)
         const viewportHeight = Number(windowInfo.windowHeight || 0)
-        resolveLayout({ tabs, topbar, search, archiveShell, scrollTop: Number(viewport.scrollTop || 0), safeTop, viewportHeight })
+        resolveLayout({ tabs, topbar, search, archiveShell, scrollTop: Math.max(0, -content.top), pageScrollTop: Number(viewport.scrollTop || 0), safeTop, viewportHeight })
       })
     } catch (error) {
       resolveLayout({ tabs: [], topbar: null, search: null, archiveShell: null, scrollTop: 0, safeTop: 0, viewportHeight: 0, error: String(error) })
@@ -1260,7 +1264,8 @@ function toViewportGeometry(geometry, scrollTop) {
 }
 
 function combineHomeArchiveEvidence(layout, content) {
-  const scrollTop = Number(layout?.scrollTop || 0)
+  // Element offsets already reflect the inner list scroll; only subtract page scroll.
+  const scrollTop = Number(layout?.pageScrollTop || 0)
   return {
     ...layout,
     ...content,
@@ -1276,10 +1281,10 @@ function expectedStickyViewportTop(naturalTop, scrollTop, stickyTop) {
   )
 }
 
-async function scrollHomeTo(mp, scrollTop) {
-  await withTimeout(mp.evaluate((top) => new Promise((resolveScroll) => {
-    wx.pageScrollTo({ scrollTop: top, duration: 0, complete: resolveScroll })
-  }), scrollTop), 15000, 'scroll release home')
+async function scrollHomeTo(home, scrollTop) {
+  const list = await withTimeout(home.$('scroll-view'), 10000, 'find home scroll view')
+  if (!list) throw new Error('Home scroll view not found')
+  await withTimeout(list.scrollTo(0, scrollTop), 15000, 'scroll release home')
   await sleep(500)
 }
 
@@ -1303,7 +1308,7 @@ async function verifyHomeArchiveTabs(mp, context, evidenceDir, projectPath) {
   await seedCurrentViewerIntoCommunity(mp, context.releaseFixture)
   const home = await withTimeout(mp.reLaunch('/pages/index/index'), 30000, 'open release archive fixture home')
   await sleep(7000)
-  await scrollHomeTo(mp, 0)
+  await scrollHomeTo(home, 0)
   const before = combineHomeArchiveEvidence(
     await captureHomeTabsLayout(mp),
     await waitForHomeArchiveContent(home, {
@@ -1312,10 +1317,10 @@ async function verifyHomeArchiveTabs(mp, context, evidenceDir, projectPath) {
     }),
   )
   const searchScrollTop = before.scrollTop + Math.max(0, Number(before.search?.top || 0) - Number(before.topbar?.bottom || 0)) + 40
-  await scrollHomeTo(mp, searchScrollTop)
+  await scrollHomeTo(home, searchScrollTop)
   const searchPinned = await captureHomeTabsLayout(mp)
   const tagsScrollTop = searchPinned.scrollTop + Math.max(0, Number(searchPinned.tabs?.[0]?.top || 0) - Number(searchPinned.search?.bottom || 0)) + 40
-  await scrollHomeTo(mp, tagsScrollTop)
+  await scrollHomeTo(home, tagsScrollTop)
   const tagsPinnedLayout = await captureHomeTabsLayout(mp)
   const fullArchiveContent = await waitForHomeArchiveContent(home, {
     expectedCardCount: 3,
@@ -1350,7 +1355,7 @@ async function verifyHomeArchiveTabs(mp, context, evidenceDir, projectPath) {
     mp,
     resolve(evidenceDir, 'home-archive-tabs-sticky.png'),
   )
-  await scrollHomeTo(mp, 0)
+  await scrollHomeTo(home, 0)
   const restored = combineHomeArchiveEvidence(
     await captureHomeTabsLayout(mp),
     await waitForHomeArchiveContent(home, {
