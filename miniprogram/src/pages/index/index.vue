@@ -383,7 +383,7 @@
   <!-- #ifdef MP-WEIXIN -->
   </scroll-view>
   <!-- #endif -->
-  <AppTabBar current="home" />
+  <AppTabBar current="home" class="home-navigation" />
 </template>
 
 <script setup lang="ts">

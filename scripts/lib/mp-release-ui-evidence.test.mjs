@@ -10,6 +10,18 @@ import {
   summarizeReleaseArchiveWxml,
 } from './mp-release-ui-evidence.mjs'
 
+test('home navigation outside scroll text needs the bottom bar and all three visible controls', () => {
+  const root = { left: 0, right: 390, top: 725, bottom: 844, width: 390, height: 119 }
+  const button = { left: 10, right: 74, top: 740, bottom: 790, width: 64, height: 50 }
+  const nav = { windowWidth: 390, windowHeight: 844, root, tabs: [button, button], publish: button }
+  const check = changes => hasReleaseHomeNavigationEvidence({ navigation: { ...nav, ...changes } })
+  assert.equal(check({}), true)
+  assert.equal(check({ root: { ...root, bottom: 700 } }), false)
+  assert.equal(check({ tabs: [button] }), false)
+  assert.equal(check({ publish: { ...button, top: 850, bottom: 900 } }), false)
+  assert.equal(check({ tabs: [null, button] }), false)
+})
+
 function fakePage(elements = {}) {
   return {
     async $(selector) {

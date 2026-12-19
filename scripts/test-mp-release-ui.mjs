@@ -577,7 +577,19 @@ async function verifyHomeColdStart(mp) {
     }
   })), 15000, 'capture cold-start release home layout')
   const visible = (rect) => Number(rect?.width || 0) > 1 && Number(rect?.height || 0) > 1
-  const navigationEvidencePassed = hasReleaseHomeNavigationEvidence({ appTabBarCount, text })
+  // The tab bar is a sibling of the scroll view, outside .phone-inner text.
+  const navigation = await withTimeout(mp.evaluate(() => new Promise((done) => {
+    const pages = getCurrentPages()
+    const bar = pages[pages.length - 1].selectComponent('.home-navigation')
+    if (!bar) return done(null)
+    const { windowWidth, windowHeight } = wx.getSystemInfoSync()
+    bar.createSelectorQuery()
+      .select('.app-tabbar').boundingClientRect()
+      .selectAll('.tab-btn').boundingClientRect()
+      .select('.fab-btn').boundingClientRect()
+      .exec(([root, tabs, publish]) => done({ windowWidth, windowHeight, root, tabs, publish }))
+  })), 10000, 'measure home navigation')
+  const navigationEvidencePassed = hasReleaseHomeNavigationEvidence({ appTabBarCount, text, navigation })
   const passed = (page.path || '').includes('pages/index/index') &&
     text.trim().length >= 20 &&
     visible(layout?.phoneInner) &&
@@ -589,6 +601,7 @@ async function verifyHomeColdStart(mp) {
     textLength: text.length,
     textSample: text.slice(0, 300),
     appTabBarCount,
+    navigation,
     navigationEvidencePassed,
     layout,
   }
