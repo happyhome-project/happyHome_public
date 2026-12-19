@@ -172,6 +172,11 @@ test('release profile validation reads the build marker attribute and rejects vi
 
 test('release home tabs evidence pins below the fixed masthead', () => {
   const source = readFileSync(new URL('../test-mp-release-ui.mjs', import.meta.url), 'utf8')
+  assert.ok(source.includes("query.select('.phone-inner').boundingClientRect()"))
+  assert.ok(source.includes("home.$('scroll-view')"))
+  assert.ok(source.includes('list.scrollTo(0, scrollTop)'))
+  assert.ok(source.includes('scrollTop: Math.max(0, -content.top)'))
+  assert.ok(source.includes('Number(layout?.pageScrollTop'))
 
   assert.match(source, /query\.select\('\.home-topbar'\)\.boundingClientRect\(\)/)
   assert.match(source, /query\.select\('\.home-search-sticky-shell'\)\.boundingClientRect\(\)/)
